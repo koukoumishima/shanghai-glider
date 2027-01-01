@@ -112,7 +112,10 @@ def compute_bbox():
 def build_queries(bbox):
     s, w, n, e = bbox
     b = f"{s},{w},{n},{e}"
-    # 建物: way と relation(multipolygon / type=building) を完全ジオメトリで取得
+    # 重要: relation のメンバー・ジオメトリ(outer/inner/outline/part)を確実に得るため
+    # `out geom;` を使う(geom はタグも含む)。`out geom tags;` だと一部 Overpass で
+    # relation の members が省かれる(実際に members 空・geom 0/78 になった)ため不可。
+    # さらに `>;`(recurse down)でメンバー way/node も結果集合に含め、取りこぼしを防ぐ。
     q_buildings = (
         f"[out:json][timeout:{TIMEOUT_QL}];\n"
         f"(\n"
@@ -122,15 +125,15 @@ def build_queries(bbox):
         f"  relation[\"building:part\"]({b});\n"
         f"  relation[\"type\"=\"building\"]({b});\n"
         f");\n"
-        f"out geom tags;\n"
+        f"out geom;\n"
+        f">;\n"
+        f"out geom;\n"
     )
-    # 道路
     q_roads = (
         f"[out:json][timeout:{TIMEOUT_QL}];\n"
         f"( way[\"highway\"]({b}); );\n"
-        f"out geom tags;\n"
+        f"out geom;\n"
     )
-    # 公園・緑地(ポリゴン)
     q_parks = (
         f"[out:json][timeout:{TIMEOUT_QL}];\n"
         f"(\n"
@@ -142,7 +145,9 @@ def build_queries(bbox):
         f"  way[\"natural\"=\"wood\"]({b});\n"
         f"  relation[\"leisure\"=\"park\"]({b});\n"
         f");\n"
-        f"out geom tags;\n"
+        f"out geom;\n"
+        f">;\n"
+        f"out geom;\n"
     )
     return {"buildings": q_buildings, "roads": q_roads, "parks": q_parks}
 
@@ -229,9 +234,24 @@ def convert_buildings(osm):
     out = []
     # 親候補(building) の外周ポリゴンを集め、part の重心がどの親に入るか後で判定
     building_polys = []  # (osm_id, outer_rings[list of [[x,z]...]])
+    # building relation の outer/outline に使われた way は、relation 記録で表現済み
+    # なので standalone building としては描画しない(重複回避)。
+    consumed_outer_ways = set()
 
     # multipolygon の外周とみなすロール(inner は穴なので今回は描画外周に使わない)
     OUTER_ROLES = ("outer", "outline", "", None)
+
+    def member_geometry(m):
+        """メンバーのジオメトリを取得。インライン geometry が無ければ
+        `>;`(recurse down)で結果に入った top-level way を ref で解決する。"""
+        g = m.get("geometry")
+        if g:
+            return g
+        if m.get("type") == "way" and m.get("ref") is not None:
+            w = by_id.get(("way", m["ref"]))
+            if w:
+                return w.get("geometry")
+        return None
 
     def outer_rings_of(el):
         """way: 単一リング。relation: outer/outline ロールのリング群。"""
@@ -241,7 +261,7 @@ def convert_buildings(osm):
         rings = []
         for m in el.get("members", []):
             if m.get("type") == "way" and m.get("role") in OUTER_ROLES:
-                g = m.get("geometry")
+                g = member_geometry(m)
                 if g:
                     r = ring_xy(g)
                     if r:
@@ -249,7 +269,7 @@ def convert_buildings(osm):
         return rings
 
     def make_record(osm_id, eltype, is_relation, is_part, rings, tags):
-        h, _src = height_from_tags(tags)
+        h, h_src = height_from_tags(tags)
         rec = {
             "osm_id": osm_id,
             "type": eltype,
@@ -258,6 +278,9 @@ def convert_buildings(osm):
             "p": rings[0],
             "rings": rings if len(rings) > 1 else None,
             "h": h if h is not None else None,
+            # h_src: "height"=実測タグ由来 / "levels"=building:levels 換算由来 / None=未確定。
+            # Step 2-B で階高係数を変える再変換が綺麗に効くよう由来を保持。
+            "h_src": h_src,
             "min_h": num_or_none(tags.get("min_height")),
             "levels": num_or_none(tags.get("building:levels")),
             "min_level": num_or_none(tags.get("building:min_level")),
@@ -298,20 +321,45 @@ def convert_buildings(osm):
         # (part ジオメトリが relation のメンバー way 側に乗っているケース)
         if is_relation:
             for m in el.get("members", []):
-                mtags = m.get("tags", {}) or {}
+                ref = m.get("ref")
+                if m.get("role") in OUTER_ROLES and ref is not None:
+                    consumed_outer_ways.add(f"way/{ref}")
+                # メンバー way の tags は top-level 側にあることが多いので参照
+                wel = by_id.get(("way", ref)) if ref is not None else None
+                mtags = (m.get("tags") or (wel.get("tags") if wel else None) or {})
                 mrole = m.get("role")
                 is_mpart = ("building:part" in mtags) or (mrole == "part")
                 if not is_mpart:
                     continue
-                g = m.get("geometry")
+                g = member_geometry(m)
                 if not g:
                     continue
                 mr = ring_xy(g)
                 if len(mr) < 3:
                     continue
-                ref = m.get("ref", "?")
                 prec = make_record(f"way/{ref}", "way", False, True, [mr], mtags)
                 out.append(prec)
+
+    # building relation の外周に使われた way を standalone building から除外(重複描画回避)。
+    # ただし building:part の way は part として残す(part は relation 記録に含まれないため)。
+    out = [r for r in out
+           if not (r["osm_id"] in consumed_outer_ways and not r["part"])]
+
+    # 重複除去: 同じ osm_id が「standalone way」と「relation メンバー」の両方で
+    # 拾われることがあるため、情報量(タグ数)が多い方を残す。
+    dedup = {}
+    for rec in out:
+        key = rec["osm_id"]
+        prev = dedup.get(key)
+        if prev is None:
+            dedup[key] = rec
+        else:
+            def info(r):
+                return sum(1 for k in ("h", "name", "colour", "material", "roof")
+                           if r.get(k) is not None)
+            if info(rec) > info(prev):
+                dedup[key] = rec
+    out = list(dedup.values())
 
     # part → 親 building 判定(part 重心が親外周内なら hasParts を立てる)
     def centroid(ring):
@@ -377,8 +425,10 @@ def convert_roads(osm):
 
 # ---- 変換: 公園 ------------------------------------------------------------
 def convert_parks(osm):
+    els = osm.get("elements", [])
+    by_id = {(e["type"], e["id"]): e for e in els}
     out = []
-    for el in osm.get("elements", []):
+    for el in els:
         tags = el.get("tags", {}) or {}
         kind = (tags.get("leisure") or tags.get("landuse")
                 or tags.get("natural"))
@@ -397,6 +447,9 @@ def convert_parks(osm):
             for m in el.get("members", []):
                 if m.get("type") == "way" and m.get("role") in ("outer", "", None):
                     g = m.get("geometry")
+                    if not g and m.get("ref") is not None:
+                        w = by_id.get(("way", m["ref"]))
+                        g = w.get("geometry") if w else None
                     if g:
                         pts = ring_xy(g)
                         if len(pts) >= 3:
@@ -511,12 +564,17 @@ def inspect_raw(raw):
     print(f"  メンバー role 分布: {dict(role_cnt)}")
     print(f"  ジオメトリ付き relation: {rel_with_geom}/{len(rels)}")
     print(f"  part とみなせるメンバー数: {rel_part_members}")
+    # `>;`(recurse down)で引き込んだメンバー way が top-level に居るか
+    top_ways = sum(1 for e in els if e.get("type") == "way")
+    print(f"  top-level way 件数(メンバー解決に使用): {top_ways}")
     if len(rels) == 0:
         print("  => Overpass が building relation を返していない"
               "(このエリアに存在しない可能性が高い)。")
+    elif rel_with_geom == 0 and top_ways > 0:
+        print("  => relation のインライン geometry は無いが、`>;` で引き込んだ"
+              " top-level way から ref 解決する。変換サマリの relation 件数で確認。")
     else:
-        print("  => relation は存在。パーサが outer/outline/part を拾えているか"
-              " 変換後サマリの relation 件数で確認。")
+        print("  => relation は存在。変換サマリの relation 件数で取り込み確認。")
 
 
 def write_json(name, obj):
