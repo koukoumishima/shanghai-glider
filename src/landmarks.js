@@ -18,11 +18,14 @@ import { addBeacon } from './beacons.js';
 export const LANDMARK_DEFS = {
   pearl:         { x: -450.5, z: -766.6, excludeR: 65, rotDeg: 0,
                    modelPath: 'assets/models/pearl.glb',          targetHeight: 468,   yawOffset: 0,
+                   // 黒い柱・脚(低彩度×暗)のみ明度を底上げ。赤い球体は対象外。
+                   liftDarkColor: true, emissiveBoost: 0.02, emissiveTint: '#ffd8e6',
                    credit: '"Oriental Pearl Shanghai" by Drosovila (CC BY-NC)' },
   shanghaiTower: { x: 119.1,  z: -63.9,  excludeR: 40, rotDeg: 130.6,
                    modelPath: 'assets/models/shanghai_tower.glb', targetHeight: 632,   yawOffset: 0,
-                   // 上部曲面の白飛びグレア対策: 反射控えめ＋roughness 下限を上げて鏡面スポットを散らす。
-                   envScale: 0.7, roughnessMin: 0.36,
+                   // ガラスの透明感を戻す: metalness を 1→0.6 に緩和、roughness 0.2 で映り込み両立。
+                   // 上部の白飛びは roughnessMin ではなく postfx.js の Bloom threshold 側で抑える。
+                   envScale: 0.9, metalnessOverride: 0.6, roughnessOverride: 0.2,
                    credit: '"Shanghai Tower" by NanoRay (CC BY)' },
   swfc:          { x: 289.0,  z: -176.9, excludeR: 38, rotDeg: 175.0,
                    modelPath: 'assets/models/swfc.glb',           targetHeight: 487.4, yawOffset: 0,
@@ -34,8 +37,10 @@ export const LANDMARK_DEFS = {
                    // TextureMaterial_9 は屋上付近の薄い水平板。smoked だと屋上面が透けるため
                    // 既定は keep(透明度そのまま・色/質感のみなじませ)にする。
                    doubleSide: true, glassMode: 'keep',
-                   // 暗転の原因だった tint を外し、薄暮ブルー照明を emissive で軽く持ち上げる。
-                   envScale: 1.05, emissiveBoost: 0.18, emissiveTint: '#9fb6d2',
+                   // 完全マットに強い emissive で平面化していた→ emissive を 0.18→0.04 に抑え、
+                   // metalness/roughness で面ごとの反射差を出す。薄暮ブルーは控えめに残す。
+                   envScale: 1.0, metalnessOverride: 0.3, roughnessOverride: 0.35,
+                   emissiveBoost: 0.04, emissiveTint: '#9fb6d2',
                    credit: '"Shanghai World Financial Center" by Void.com (CC BY)' },
   jinMao:        { x: 132.5,  z: -251.7, excludeR: 45, rotDeg: -90.0,
                    modelPath: 'assets/models/jin_mao.glb',        targetHeight: 420.5, yawOffset: 0,
@@ -47,10 +52,12 @@ export const LANDMARK_DEFS = {
                      'TextureMaterial_1_1',
                    ],
                    // 本体全体(FrontSide_0/BackSide_0)の半透明。スカスカ回避で元値寄り(0.85)。
-                   doubleSide: true, glassMode: 'smoked', glassOpacity: 0.85,
-                   // 暗転の原因だった tint を外し、反射を戻して金属感/階層を回復。
-                   // アルミ格子・段差・尖塔が浮かぶよう emissive を弱く持ち上げる(ウォームシルバー)。
-                   envScale: 1.15, emissiveBoost: 0.15, emissiveTint: '#cfd0cc',
+                   // hasMap=false の完全マット。強い emissive で全面白飛び＋opacity0.85で薄く
+                   // 見えていた → opaque 化＋emissive ほぼオフ、metalness/roughness で
+                   // アルミ格子・段差のコントラストを出す。
+                   doubleSide: true, glassMode: 'opaque',
+                   envScale: 1.1, metalnessOverride: 0.4, roughnessOverride: 0.32,
+                   emissiveBoost: 0.02, emissiveTint: '#cfd0cc',
                    credit: '"Jin Mao Tower" by Void.com (CC BY)' },
 };
 

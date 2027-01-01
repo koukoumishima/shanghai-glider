@@ -124,68 +124,83 @@ function normalize(root, def, renderer){
   const glassReport = applyGlass(root, def);
 
   // 6) 影・環境マップ反射 ＋ 薄暮ライトアップ補正
-  let repMat = null, repVerts = -1;  // 代表マテリアル(頂点数最大のメッシュ)をログ用に記録
+  //   per-def オプション:
+  //     envScale            環境反射倍率(既定 1.0)
+  //     metalnessOverride   metalness を固定値に上書き / metalnessMax 上限クランプ
+  //     roughnessOverride   roughness を固定値に上書き / roughnessMin 下限 / roughnessBoost 加算
+  //     emissiveBoost(+Tint) 自己発光の持ち上げ。ただし hasMap=false の均一マットには
+  //                          全面ベタ発光を避けるため既定で控えめ(map 無しは emissive を弱める)。
+  //     liftDarkColor       低彩度×低明度のマテリアルのみ color 明度を底上げ(pearl の黒柱用)
+  //     tint                color 乗算(暗化しうるので既定では使わない)
+  const seenMats = new Set();
+  const matLog = [];
   root.traverse(obj => {
     if (obj.isMesh) {
       obj.castShadow = true;
       obj.receiveShadow = true;
-      const vcount = obj.geometry?.getAttribute?.('position')?.count || 0;
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-      if (vcount > repVerts && mats[0]) { repVerts = vcount; repMat = mats[0]; }
       mats.forEach(m => {
         if (!m) return;
-        // 薄暮なじませ(任意):
-        //   envScale: 環境反射の倍率(既定 1.0)。
-        //   roughnessBoost: roughness に加算。roughnessMin: roughness の下限(白飛び抑制)。
-        //   tint: color に乗算(暗化しうるので既定では使わない)。
-        //   emissiveBoost + emissiveTint: 自己発光で薄暮のライトアップ感を持ち上げる。
-        //     map があればそれを emissiveMap に流用し、立体感/窓模様を潰さず発光させる。
         if ('envMapIntensity' in m) {
-          const base = m.envMapIntensity ?? 1;
-          m.envMapIntensity = base * (def.envScale != null ? def.envScale : 1.0);
+          m.envMapIntensity = (m.envMapIntensity ?? 1) * (def.envScale != null ? def.envScale : 1.0);
+        }
+        if ('metalness' in m) {
+          if (def.metalnessOverride != null) m.metalness = def.metalnessOverride;
+          if (def.metalnessMax != null) m.metalness = Math.min(m.metalness, def.metalnessMax);
         }
         if ('roughness' in m) {
           let r = m.roughness ?? 0.5;
-          if (def.roughnessBoost != null) r = r + def.roughnessBoost;
+          if (def.roughnessOverride != null) r = def.roughnessOverride;
+          if (def.roughnessBoost != null) r += def.roughnessBoost;
           if (def.roughnessMin != null) r = Math.max(r, def.roughnessMin);
           m.roughness = Math.min(1, Math.max(0, r));
-        }
-        if (def.emissiveScale != null && 'emissiveIntensity' in m) {
-          m.emissiveIntensity = (m.emissiveIntensity ?? 1) * def.emissiveScale;
         }
         if (def.tint != null && 'color' in m && m.color) {
           m.color.multiply(new THREE.Color(def.tint));
         }
-        // ライトアップ持ち上げ
+        // 黒い柱/脚など「低彩度×暗い」マテリアルのみ明度底上げ(pearl の赤球は対象外)
+        if (def.liftDarkColor && 'color' in m && m.color) {
+          const hsl = { h: 0, s: 0, l: 0 }; m.color.getHSL(hsl);
+          if (hsl.s < 0.25 && hsl.l < 0.30) m.color.setHSL(hsl.h, hsl.s, 0.42);
+        }
+        // ライトアップ持ち上げ。map があるものは emissiveMap に流用して立体感を保つ。
+        // map が無い均一マットは、全面ベタ発光で影が飛ぶので弱め(係数0.35)に留める。
         if (def.emissiveBoost != null && 'emissive' in m && m.emissive) {
-          if (def.emissiveTint != null) m.emissive.set(def.emissiveTint);
-          else m.emissive.set('#ffffff');
-          if ('emissiveIntensity' in m) m.emissiveIntensity = def.emissiveBoost;
-          // map があり emissiveMap 未設定なら map を流用(窓・段差模様で発光)
-          if (m.map && !m.emissiveMap) m.emissiveMap = m.map;
+          const hasMap = !!m.map;
+          m.emissive.set(def.emissiveTint != null ? def.emissiveTint : '#ffffff');
+          if (hasMap && !m.emissiveMap) m.emissiveMap = m.map;
+          if ('emissiveIntensity' in m) {
+            m.emissiveIntensity = def.emissiveBoost * (hasMap ? 1 : 0.35);
+          }
         }
         m.needsUpdate = true;
+
+        if (!seenMats.has(m.uuid)) {
+          seenMats.add(m.uuid);
+          matLog.push({
+            name: m.name,
+            color: m.color ? '#' + m.color.getHexString() : null,
+            metalness: m.metalness, roughness: m.roughness,
+            hasMap: !!m.map, opacity: m.opacity,
+            emissive: m.emissive ? '#' + m.emissive.getHexString() : null,
+            emissiveIntensity: m.emissiveIntensity,
+          });
+        }
       });
     }
   });
 
-  // 検証ログ(除外メッシュ/マテリアル・正規化後サイズ/中心・半透明・代表マテリアル)
+  // 検証ログ(除外・サイズ/中心・半透明・全マテリアル一覧)
   const finalBox = new THREE.Box3().setFromObject(root);
   const fsize = new THREE.Vector3(); finalBox.getSize(fsize);
   const fcenter = new THREE.Vector3(); finalBox.getCenter(fcenter);
-  const rep = repMat ? {
-    name: repMat.name,
-    color: repMat.color ? '#' + repMat.color.getHexString() : null,
-    metalness: repMat.metalness, roughness: repMat.roughness,
-    hasMap: !!repMat.map, envMapIntensity: repMat.envMapIntensity,
-  } : null;
   console.log(`glb[${def.modelPath}]`, {
     removedMeshes: removed.length,
     removedMaterials: [...new Set(removed.flatMap(r => r.materials))],
     sizeAfter: { x: +fsize.x.toFixed(1), y: +fsize.y.toFixed(1), z: +fsize.z.toFixed(1) },
     centerAfter: { x: +fcenter.x.toFixed(1), y: +fcenter.y.toFixed(1), z: +fcenter.z.toFixed(1) },
     transparentMaterials: glassReport,
-    representativeMaterial: rep,
+    materials: matLog,
   });
 
   group.position.set(def.x, 0, def.z);

@@ -90,13 +90,14 @@ function getWindowTex(warm){
 // glass 系は反射強め・金属感＋寒色窓、brick/stone/concrete はマット＋暖色小窓。
 // 窓は emissive マップで「点き始め」を表現(薄暮で映える)。実寸 repeat で密度を出す。
 const _osmMatCache = new Map();
+// テクスチャ 1 タイル = 16 列 × 22 行の窓。実寸でパネル ~4m 角相当に割り当てる。
+const TILE_W_M = 16 * 4.0;   // 1 タイルの実寸幅(m)  = 64m
+const TILE_H_M = 22 * 3.6;   // 1 タイルの実寸高(m)  = 約79m(3.6m/フロア)
 function osmTagMaterial(colour, material, h, area){
   const m = (material || '').toLowerCase();
   const isGlass = /glass|curtain|metal|steel|alumin/.test(m);
-  // 高さを 40m 単位でビン分けし、背の高い棟ほどフロア帯を増やす(のっぺり/間延び解消)。
-  // ビンをキーに含めることで「同色・同素材・近い高さ」の棟はマテリアル共有=マージ効率は維持。
-  const hBin = Math.max(1, Math.round((h || 40) / 40));
-  const key = `${colour || ''}|${m}|${isGlass ? 'g' : 's'}|h${hBin}`;
+  // 高さビンは撤去(UV が実寸なので高さで分ける必要なし)。色・素材だけで共有=バケット削減。
+  const key = `${colour || ''}|${m}|${isGlass ? 'g' : 's'}`;
   if (_osmMatCache.has(key)) return _osmMatCache.get(key);
   let color;
   try { color = new THREE.Color(colour || (isGlass ? '#9fb6c8' : '#b8b0a4')); }
@@ -110,10 +111,9 @@ function osmTagMaterial(colour, material, h, area){
   color.setHSL(hsl.h, s, l);
 
   const tex = getWindowTex(!isGlass);           // 石造系=暖色窓、ガラス=寒色窓
-  // 不透明カーテンウォール color map + 窓 emissive map の両方を使う(のっぺり解消)。
-  // repV は実寸フロア帯: 1 タイル22行 ≒ 22フロア(約3.2m/フロア)。建物高さに比例させる。
-  const repU = 3;
-  const repV = Math.max(3, Math.round((h || 40) / (22 * 3.2)));
+  // ★ buildWallGeo の UV は実寸メートル(U=外周m, V=worldY)。よって repeat は 1/タイル実寸。
+  //   facades.js と同じ実寸基準。以前は repeat=3〜数百で大量タイル化しミップ潰れ→無地化していた。
+  const repU = 1 / TILE_W_M, repV = 1 / TILE_H_M;
   const map = tex.map.clone(); map.needsUpdate = true; map.repeat.set(repU, repV);
   const emi = tex.emi.clone(); emi.needsUpdate = true; emi.repeat.set(repU, repV);
   const mat = new THREE.MeshStandardMaterial({
