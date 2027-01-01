@@ -21,7 +21,8 @@ const sun=new THREE.DirectionalLight(0xffe0b3,2);sun.position.set(-400,500,200);
 // 黄浦江
 const river=new THREE.Mesh(new THREE.PlaneGeometry(300,3000),new THREE.MeshStandardMaterial({color:0x2f6f9f,roughness:.15,metalness:.25}));
 river.rotation.x=-Math.PI/2;river.rotation.z=.32;river.position.set(-40,-2,0);scene.add(river);
-const groundMat=new THREE.MeshStandardMaterial({color:0x8a9a7b});
+const mapTex=new THREE.TextureLoader().load('https://tile.openstreetmap.org/14/13616/6695.png');
+const groundMat=new THREE.MeshStandardMaterial({map:mapTex});
 for(const x of [-650,650]){const g=new THREE.Mesh(new THREE.PlaneGeometry(1100,3000),groundMat);g.rotation.x=-Math.PI/2;g.position.set(x,-3,0);scene.add(g);}
 // 建物（外灘側は低く、陸家嘴側は高く）
 function windowTexture(base,lit){const c=document.createElement('canvas');c.width=64;c.height=128;const g=c.getContext('2d');g.fillStyle=base;g.fillRect(0,0,64,128);for(let y=6;y<122;y+=10)for(let x=5;x<58;x+=9){g.fillStyle=Math.random()>.55?lit:'rgba(30,45,70,.55)';g.fillRect(x,y,5,6);}const t=new THREE.CanvasTexture(c);return t;}
