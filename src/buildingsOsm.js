@@ -121,24 +121,44 @@ function estimateHeight(rec, st, isBund){
 // こうすると mergeGeometries(...,false) で安全にマージでき、2マテリアルグループの
 // materialIndex 連番化によるメッシュ脱落バグ(約2,200棟消失)を回避できる。
 // 壁 UV は metricUVGenerator と同じ実寸(U=外周距離, V=ワールドY)で帯テクスチャを合わせる。
-function buildWallGeo(poly, yBottom, yTop){
-  const depth = yTop - yBottom;
-  if (depth <= 0.5) return null;
-  // poly は [x,z]。押し出し後の座標系に合わせ Z は反転(既存 ExtrudeGeometry 相当: z->-z)
-  const pos = [], uv = [], idx = [];
-  let perim = 0;
-  const n = poly.length;
-  // 閉路でない場合も最後の辺は張らない(OSM footprint は基本閉路)
-  for (let i = 0; i < n; i++) {
+// ワールド座標規約(旧 addExtruded 相当):
+//   旧: shape(x,-z) を ExtrudeGeometry → rotateX(-π/2) でワールド (x, 高さ, +z) に写る。
+//   → OSM の z はワールド z にそのまま対応。屋根はこの規約。
+//   壁も同じ『ワールド Z = +z』に合わせる(以前は -z で屋根と南北反転し、壁が屋根から
+//   ズレて浮く/川にまたがる原因になっていた)。
+function signedArea(poly){
+  let a = 0;
+  for (let i = 0, n = poly.length; i < n; i++) {
     const [x1, z1] = poly[i];
     const [x2, z2] = poly[(i + 1) % n];
-    const ax = x1, az = -z1, bx = x2, bz = -z2;
+    a += x1 * z2 - x2 * z1;
+  }
+  return a * 0.5;
+}
+
+function buildWallGeo(poly, yBottom, yTop){
+  if (!(yTop > yBottom)) return null;             // 高さ反転/ゼロはスキップ
+  const depth = yTop - yBottom;
+  if (depth <= 0.5) return null;
+
+  // 巻き順を CCW(面積>0)に正規化して外向き法線を安定化
+  let ring = poly;
+  if (signedArea(poly) < 0) ring = poly.slice().reverse();
+
+  const pos = [], uv = [], idx = [];
+  let perim = 0;
+  const n = ring.length;
+  for (let i = 0; i < n; i++) {
+    const [x1, z1] = ring[i];
+    const [x2, z2] = ring[(i + 1) % n];
+    if (!Number.isFinite(x1) || !Number.isFinite(z1) ||
+        !Number.isFinite(x2) || !Number.isFinite(z2)) continue; // NaN/Inf 防御
+    const ax = x1, az = z1, bx = x2, bz = z2;     // ★ ワールド Z = +z(屋根と一致)
     const segLen = Math.hypot(bx - ax, bz - az);
-    if (segLen < 1e-4) continue;
+    if (!(segLen > 1e-4)) continue;               // 重複頂点/極短辺スキップ(0割り防止)
     const u0 = perim, u1 = perim + segLen;
     perim += segLen;
     const base = pos.length / 3;
-    // 4 頂点(下2・上2)。法線は computeVertexNormals に任せる。
     pos.push(ax, yBottom, az,  bx, yBottom, bz,  bx, yTop, bz,  ax, yTop, az);
     uv.push(u0, yBottom,  u1, yBottom,  u1, yTop,  u0, yTop);
     idx.push(base, base + 1, base + 2,  base, base + 2, base + 3);
@@ -149,17 +169,35 @@ function buildWallGeo(poly, yBottom, yTop){
   g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   g.setIndex(idx);
   g.computeVertexNormals();
-  return g;
+  return finalizeGeo(g, 'wall');
 }
 
 function buildRoofGeo(poly, yTop){
-  // 屋根(上面キャップ)。ShapeGeometry を水平に寝かせ yTop へ。UV はワールド XZ(実寸)。
+  if (!Number.isFinite(yTop)) return null;
+  // 旧 addExtruded と同じ shape(x,-z)+rotateX(-π/2) でワールド (x, yTop, +z)。屋根は不変。
   const shape = new THREE.Shape();
   poly.forEach(([x, z], i) => i ? shape.lineTo(x, -z) : shape.moveTo(x, -z));
-  const g = new THREE.ShapeGeometry(shape); // XY 平面(Z=0)
-  g.rotateX(-Math.PI / 2);                  // XZ 平面へ(上向き)
+  const g = new THREE.ShapeGeometry(shape);
+  g.rotateX(-Math.PI / 2);
   g.translate(0, yTop, 0);
-  // ShapeGeometry の UV は XY そのまま ≒ 実寸 XZ。roof テクスチャの repeat 設定に合う。
+  return finalizeGeo(g, 'roof');
+}
+
+// NaN 検査 ＋ boundingSphere。NaN があれば警告し null(破損ジオメトリを混ぜない)。
+function finalizeGeo(g, kind){
+  const attrs = [g.getAttribute('position'), g.getAttribute('normal'), g.getAttribute('uv')];
+  for (const attr of attrs) {
+    if (!attr) continue;
+    const a = attr.array;
+    for (let i = 0; i < a.length; i++) {
+      if (!Number.isFinite(a[i])) {
+        console.warn(`buildingsOsm: ${kind} geometry に NaN/Inf を検出→破棄`);
+        g.dispose && g.dispose();
+        return null;
+      }
+    }
+  }
+  g.computeBoundingSphere();
   return g;
 }
 
@@ -169,24 +207,28 @@ export async function buildBuildingsOsm(scene, river){
     = createBuildingMaterials();
   const { mergeGeometries } = await import('three/addons/utils/BufferGeometryUtils.js');
 
+  // 切り分けスイッチ: URL に ?nomerge=1 があればマージせず個別メッシュで描画する。
+  const NO_MERGE = (typeof location !== 'undefined')
+    && /(?:^|[?&])nomerge=1(?:&|$)/.test(location.search || '');
+
   const data = await (await fetch('buildings_osm.json')).json();
   const overrides = await loadOverrides();
 
   // ドローコール削減 ＋ 消失バグ回避:
   // 壁と屋根を「単一マテリアルのバケット」に分けて貯め、mergeGeometries(geos, false)
   // でマテリアルごとに 1 メッシュへマージする(2マテリアルグループのマージは使わない)。
-  const buckets = new Map(); // material -> { mat, geos:[] }
-  function bucketFor(mat){
+  const buckets = new Map(); // material -> { mat, kind, geos:[] }
+  function bucketFor(mat, kind){
     let b = buckets.get(mat);
-    if (!b) { b = { mat, geos: [] }; buckets.set(mat, b); }
+    if (!b) { b = { mat, kind, geos: [] }; buckets.set(mat, b); }
     return b;
   }
   let queuedWall = 0, queuedRoof = 0;
   function queueExtruded(poly, yBottom, yTop, wallMat, roofMat){
     const wg = buildWallGeo(poly, yBottom, yTop);
-    if (wg) { bucketFor(wallMat).geos.push(wg); queuedWall++; }
+    if (wg) { bucketFor(wallMat, 'wall').geos.push(wg); queuedWall++; }
     const rg = buildRoofGeo(poly, yTop);
-    if (rg) { bucketFor(roofMat).geos.push(rg); queuedRoof++; }
+    if (rg) { bucketFor(roofMat, 'roof').geos.push(rg); queuedRoof++; }
   }
 
   const parapetTransforms = [];
@@ -305,30 +347,82 @@ export async function buildBuildingsOsm(scene, river){
     }
   }
 
-  // マテリアル(単一)ごとにジオメトリをマージして 1 メッシュに(ドローコール大幅削減)。
-  let mergedMeshes = 0, mergedTris = 0, mergedGeosTotal = 0;
+  // マージ前の厳格化: バケット内の全ジオメトリの属性(position/uv)と index 有無を統一。
+  // 1 つでも index なしがあれば全て非 index 化し、mergeGeometries の失敗要因を潰す。
+  function normalizeBucket(geos){
+    const anyNoIndex = geos.some(g => !g.index);
+    return geos.map(g => {
+      if (anyNoIndex && g.index) g = g.toNonIndexed();
+      // 属性は position/normal/uv のみに統一(余計な属性が混ざると merge が null になる)
+      const keep = ['position', 'normal', 'uv'];
+      for (const name of Object.keys(g.attributes)) {
+        if (!keep.includes(name)) g.deleteAttribute(name);
+      }
+      if (!g.getAttribute('normal')) g.computeVertexNormals();
+      return g;
+    });
+  }
+
+  function geoHasNaN(g){
+    for (const name of ['position', 'normal', 'uv']) {
+      const attr = g.getAttribute(name);
+      if (!attr) continue;
+      const a = attr.array;
+      for (let i = 0; i < a.length; i++) if (!Number.isFinite(a[i])) return true;
+    }
+    return false;
+  }
+  function triCount(g){
+    const idx = g.index ? g.index.count : (g.getAttribute('position')?.count || 0);
+    return Math.floor(idx / 3);
+  }
+
+  // マテリアル(単一)ごとにマージ。?nomerge=1 なら個別メッシュで描画(切り分け用)。
+  let mergedMeshes = 0, mergedTris = 0, mergedGeosTotal = 0, individualMeshes = 0;
+  const bucketReport = [];
   for (const bucket of buckets.values()) {
     if (bucket.geos.length === 0) continue;
     mergedGeosTotal += bucket.geos.length;
-    const merged = mergeGeometries(bucket.geos, false); // 単一マテリアル=グループ不要
-    if (!merged) {
-      // マージ失敗(属性不一致)時は個別メッシュへ安全フォールバック(脱落させない)。
-      bucket.geos.forEach(g => scene.add(new THREE.Mesh(g, bucket.mat)));
-      mergedMeshes += bucket.geos.length;
-      continue;
+    const mat = bucket.mat;
+    const matName = mat.name || mat.uuid.slice(0, 8);
+    const geos = normalizeBucket(bucket.geos);
+    const hasNaN = geos.some(geoHasNaN);
+    let verts = 0; geos.forEach(g => { verts += g.getAttribute('position')?.count || 0; });
+
+    let mergedOk = false, sphereRadius = 0;
+    if (!NO_MERGE && !hasNaN) {
+      let merged = null;
+      try { merged = mergeGeometries(geos, false); }
+      catch (e) { console.warn('buildingsOsm: mergeGeometries 例外', matName, e); merged = null; }
+      if (merged) {
+        merged.computeBoundingSphere();
+        sphereRadius = merged.boundingSphere ? merged.boundingSphere.radius : 0;
+        scene.add(new THREE.Mesh(merged, mat));
+        mergedMeshes++; mergedOk = true;
+        mergedTris += triCount(merged);
+        geos.forEach(g => g.dispose && g.dispose());
+      } else {
+        console.warn(`buildingsOsm: merge 失敗→個別メッシュへ (mat=${matName}, geos=${geos.length})`);
+      }
     }
-    scene.add(new THREE.Mesh(merged, bucket.mat));
-    mergedMeshes++;
-    const idxCount = merged.index ? merged.index.count
-      : (merged.getAttribute('position') ? merged.getAttribute('position').count : 0);
-    mergedTris += Math.floor(idxCount / 3);
-    bucket.geos.forEach(g => g.dispose && g.dispose());
+    if (!mergedOk) {
+      // NO_MERGE / NaN / merge失敗 はすべて個別メッシュで確実に描画(脱落させない)。
+      geos.forEach(g => { scene.add(new THREE.Mesh(g, mat)); mergedTris += triCount(g); });
+      individualMeshes += geos.length;
+    }
+    bucketReport.push({
+      kind: bucket.kind, matName, geos: geos.length, verts,
+      merged: mergedOk, hasNaN,
+      sphereRadius: +sphereRadius.toFixed(1),
+      transparent: !!mat.transparent, side: mat.side,
+    });
   }
   // 脱落していないことの検証ログ(壁+屋根ジオメトリ数 = マージ元総数)。
   console.info('buildingsOsm merge:', {
-    drawnPlain, drawnParts, queuedWall, queuedRoof,
-    mergeSourceGeos: mergedGeosTotal, mergedMeshes, mergedTris
+    noMerge: NO_MERGE, drawnPlain, drawnParts, queuedWall, queuedRoof,
+    mergeSourceGeos: mergedGeosTotal, mergedMeshes, individualMeshes, mergedTris
   });
+  console.info('buildingsOsm buckets', bucketReport);
 
   if (parapetTransforms.length > 0) {
     const inst = new THREE.InstancedMesh(
