@@ -9,7 +9,7 @@ import { configureRenderer, initBloom, BLOOM_CFG } from './postfx.js';
 import { buildRiver } from './river.js';
 import { buildShorefront, buildBoats, buildDummyCity } from './scenery.js';
 import { buildRoads } from './roads.js';
-import { buildBuildings } from './buildings.js';
+import { buildBuildingsOsm } from './buildingsOsm.js';
 import { buildLandmarks, SWFC_ROT_Y } from './landmarks.js';
 import { buildGlider } from './glider.js';
 import { createControls } from './controls.js';
@@ -40,8 +40,9 @@ const boats = buildBoats(scene);
 // ---- 道路 ------------------------------------------------------------------
 const roadInfo = await buildRoads(scene, river);
 
-// ---- 一般ビル（★ 外灘演出の後に実行）-------------------------------------
-const buildingInfo = await buildBuildings(scene, river);
+// ---- 一般ビル（Step 2-B-①: OSM タグ付き buildings_osm.json へ差し替え）----
+// ★ 外灘演出の後に実行(共有乱数 rand の消費順を維持)
+const buildingInfo = await buildBuildingsOsm(scene, river);
 
 // ---- 遠景ダミー街区 & 4大ランドマーク -------------------------------------
 const dummyInfo = buildDummyCity(scene, river);
@@ -159,7 +160,10 @@ addEventListener('resize', () => {
 });
 
 console.info('Shanghai Glider loaded:', {
-  totalBuildings: buildingInfo.totalBuildings,
+  osmRecords: buildingInfo.totalRecords,
+  drawnPlain: buildingInfo.drawnPlain,
+  drawnParts: buildingInfo.drawnParts,
+  skippedHasPartsParents: buildingInfo.skippedParents,
   excludedLandmarkBuildings: buildingInfo.excludedCount,
   dummyCityCount: dummyInfo.dummyCityCount,
   bundLightCount: shorefrontInfo.bundLightCount,
