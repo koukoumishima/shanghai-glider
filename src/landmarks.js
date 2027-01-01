@@ -21,8 +21,8 @@ export const LANDMARK_DEFS = {
                    credit: '"Oriental Pearl Shanghai" by Drosovila (CC BY-NC)' },
   shanghaiTower: { x: 119.1,  z: -63.9,  excludeR: 40, rotDeg: 130.6,
                    modelPath: 'assets/models/shanghai_tower.glb', targetHeight: 632,   yawOffset: 0,
-                   // 上部曲面の白い反射グレア(Bloom白飛び)を抑える: 反射控えめ＋少しザラつかせる。
-                   envScale: 0.72, roughnessBoost: 0.1,
+                   // 上部曲面の白飛びグレア対策: 反射控えめ＋roughness 下限を上げて鏡面スポットを散らす。
+                   envScale: 0.7, roughnessMin: 0.36,
                    credit: '"Shanghai Tower" by NanoRay (CC BY)' },
   swfc:          { x: 289.0,  z: -176.9, excludeR: 38, rotDeg: 175.0,
                    modelPath: 'assets/models/swfc.glb',           targetHeight: 487.4, yawOffset: 0,
@@ -34,8 +34,8 @@ export const LANDMARK_DEFS = {
                    // TextureMaterial_9 は屋上付近の薄い水平板。smoked だと屋上面が透けるため
                    // 既定は keep(透明度そのまま・色/質感のみなじませ)にする。
                    doubleSide: true, glassMode: 'keep',
-                   // 薄暮なじませ: やや暗い寒色寄り・反射控えめに。
-                   envScale: 0.7, roughnessBoost: 0.12, tint: '#aeb8c6',
+                   // 暗転の原因だった tint を外し、薄暮ブルー照明を emissive で軽く持ち上げる。
+                   envScale: 1.05, emissiveBoost: 0.18, emissiveTint: '#9fb6d2',
                    credit: '"Shanghai World Financial Center" by Void.com (CC BY)' },
   jinMao:        { x: 132.5,  z: -251.7, excludeR: 45, rotDeg: -90.0,
                    modelPath: 'assets/models/jin_mao.glb',        targetHeight: 420.5, yawOffset: 0,
@@ -48,8 +48,9 @@ export const LANDMARK_DEFS = {
                    ],
                    // 本体全体(FrontSide_0/BackSide_0)の半透明。スカスカ回避で元値寄り(0.85)。
                    doubleSide: true, glassMode: 'smoked', glassOpacity: 0.85,
-                   // 沈みすぎ(濃い茶灰)を解消: 反射を戻し金属感/階層を出す。シルバー寄り tint。
-                   envScale: 0.85, roughnessBoost: 0.05, tint: '#cdd2d8',
+                   // 暗転の原因だった tint を外し、反射を戻して金属感/階層を回復。
+                   // アルミ格子・段差・尖塔が浮かぶよう emissive を弱く持ち上げる(ウォームシルバー)。
+                   envScale: 1.15, emissiveBoost: 0.15, emissiveTint: '#cfd0cc',
                    credit: '"Jin Mao Tower" by Void.com (CC BY)' },
 };
 

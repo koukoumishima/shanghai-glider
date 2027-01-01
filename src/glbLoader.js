@@ -123,24 +123,32 @@ function normalize(root, def, renderer){
   // 5) ガラス/半透明補正
   const glassReport = applyGlass(root, def);
 
-  // 6) 影・環境マップ反射
+  // 6) 影・環境マップ反射 ＋ 薄暮ライトアップ補正
+  let repMat = null, repVerts = -1;  // 代表マテリアル(頂点数最大のメッシュ)をログ用に記録
   root.traverse(obj => {
     if (obj.isMesh) {
       obj.castShadow = true;
       obj.receiveShadow = true;
+      const vcount = obj.geometry?.getAttribute?.('position')?.count || 0;
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      if (vcount > repVerts && mats[0]) { repVerts = vcount; repMat = mats[0]; }
       mats.forEach(m => {
         if (!m) return;
-        // 薄暮なじませ(任意): 明るく白浮きするモデルを落ち着かせるための軽い補正。
-        //   envScale: 環境反射の倍率(既定 1.0。白浮きは <1 に)。
-        //   roughnessBoost: roughness に加算(ザラつかせて反射を散らす)。
-        //   emissiveScale: 自己発光の倍率。tint: 乗算する寒色などの色。
+        // 薄暮なじませ(任意):
+        //   envScale: 環境反射の倍率(既定 1.0)。
+        //   roughnessBoost: roughness に加算。roughnessMin: roughness の下限(白飛び抑制)。
+        //   tint: color に乗算(暗化しうるので既定では使わない)。
+        //   emissiveBoost + emissiveTint: 自己発光で薄暮のライトアップ感を持ち上げる。
+        //     map があればそれを emissiveMap に流用し、立体感/窓模様を潰さず発光させる。
         if ('envMapIntensity' in m) {
           const base = m.envMapIntensity ?? 1;
           m.envMapIntensity = base * (def.envScale != null ? def.envScale : 1.0);
         }
-        if (def.roughnessBoost != null && 'roughness' in m) {
-          m.roughness = Math.min(1, (m.roughness ?? 0.5) + def.roughnessBoost);
+        if ('roughness' in m) {
+          let r = m.roughness ?? 0.5;
+          if (def.roughnessBoost != null) r = r + def.roughnessBoost;
+          if (def.roughnessMin != null) r = Math.max(r, def.roughnessMin);
+          m.roughness = Math.min(1, Math.max(0, r));
         }
         if (def.emissiveScale != null && 'emissiveIntensity' in m) {
           m.emissiveIntensity = (m.emissiveIntensity ?? 1) * def.emissiveScale;
@@ -148,21 +156,36 @@ function normalize(root, def, renderer){
         if (def.tint != null && 'color' in m && m.color) {
           m.color.multiply(new THREE.Color(def.tint));
         }
+        // ライトアップ持ち上げ
+        if (def.emissiveBoost != null && 'emissive' in m && m.emissive) {
+          if (def.emissiveTint != null) m.emissive.set(def.emissiveTint);
+          else m.emissive.set('#ffffff');
+          if ('emissiveIntensity' in m) m.emissiveIntensity = def.emissiveBoost;
+          // map があり emissiveMap 未設定なら map を流用(窓・段差模様で発光)
+          if (m.map && !m.emissiveMap) m.emissiveMap = m.map;
+        }
         m.needsUpdate = true;
       });
     }
   });
 
-  // 検証ログ(除外メッシュ/マテリアル・正規化後サイズ/中心・半透明マテリアル)
+  // 検証ログ(除外メッシュ/マテリアル・正規化後サイズ/中心・半透明・代表マテリアル)
   const finalBox = new THREE.Box3().setFromObject(root);
   const fsize = new THREE.Vector3(); finalBox.getSize(fsize);
   const fcenter = new THREE.Vector3(); finalBox.getCenter(fcenter);
+  const rep = repMat ? {
+    name: repMat.name,
+    color: repMat.color ? '#' + repMat.color.getHexString() : null,
+    metalness: repMat.metalness, roughness: repMat.roughness,
+    hasMap: !!repMat.map, envMapIntensity: repMat.envMapIntensity,
+  } : null;
   console.log(`glb[${def.modelPath}]`, {
     removedMeshes: removed.length,
     removedMaterials: [...new Set(removed.flatMap(r => r.materials))],
     sizeAfter: { x: +fsize.x.toFixed(1), y: +fsize.y.toFixed(1), z: +fsize.z.toFixed(1) },
     centerAfter: { x: +fcenter.x.toFixed(1), y: +fcenter.y.toFixed(1), z: +fcenter.z.toFixed(1) },
     transparentMaterials: glassReport,
+    representativeMaterial: rep,
   });
 
   group.position.set(def.x, 0, def.z);
