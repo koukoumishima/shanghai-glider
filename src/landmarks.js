@@ -5,6 +5,21 @@ import { mulberry32, makeGlowColor, applyPseudoAO } from './util.js';
 import { makeGlassCurtainMaterial, metricUVGenerator } from './facades.js';
 import { addBeacon } from './beacons.js';
 
+// ランドマークの配置定義（単一の真実の源）。
+// 座標・向きは buildings_osm.json の実フットプリント/parts から実測した OSM 実座標。
+// excludeR は「自分の parts を確実に消しつつ隣接実在ビルを巻き込まない」タイト半径。
+//   pearl: own parts ~54.6m / 隣接 87.8m → 65
+//   shanghaiTower: own ~20.8m / 隣接 48.7m → 32
+//   swfc: own ~33.6m / 隣接 27.5m(近接) → 38
+//   jinMao: own ~40.3m / 隣接 66.8m → 45
+// rotDeg は OSM フットプリント長辺の向き（B の刷新で実向きに合わせる際の基準）。
+export const LANDMARK_DEFS = {
+  pearl:         { x: -450.5, z: -766.6, excludeR: 65, rotDeg: 0 },
+  shanghaiTower: { x: 119.1,  z: -63.9,  excludeR: 32, rotDeg: 130.6 },
+  swfc:          { x: 289.0,  z: -176.9, excludeR: 38, rotDeg: 175.0 },
+  jinMao:        { x: 132.5,  z: -251.7, excludeR: 45, rotDeg: -90.0 },
+};
+
 export const SWFC_ROT_Y = -0.87; // 約 -50°（初期カメラから正面開口部が約 32° 斜めに見える角度）
 
 export function buildLandmarks(scene){
@@ -25,7 +40,7 @@ function addStrut(parent, p1, p2, rTop, rBot, mat){
   return mesh;
 }
 
-// ---- 1. 東方明珠塔（-214, 0, -453）----------------------------------------
+// ---- 1. 東方明珠塔（OSM実座標 -450.5, 0, -766.6）-------------------------
 function makePearlSphereTexture(){
   const c = document.createElement('canvas'); c.width = 256; c.height = 128;
   const g = c.getContext('2d');
@@ -122,11 +137,11 @@ function buildPearl(scene){
   });
   addBeacon(pearl, 0, 469, 0, 1.15, 0.2);
 
-  pearl.position.set(-214, 0, -453);
+  pearl.position.set(LANDMARK_DEFS.pearl.x, 0, LANDMARK_DEFS.pearl.z);
   scene.add(pearl);
 }
 
-// ---- 2. 上海中心大厦（124, 0, -60）二重皮膜＋光沢エッジライン ---------------
+// ---- 2. 上海中心大厦（OSM実座標 119.1, 0, -63.9）二重皮膜＋光沢エッジライン ---------------
 function buildShanghaiTower(scene){
   const stGroup = new THREE.Group();
   const H = 632;
@@ -220,11 +235,11 @@ function buildShanghaiTower(scene){
   }
 
   addBeacon(stGroup, 0, H + 2, 0, 1.25, 1.1);
-  stGroup.position.set(124, 0, -60);
+  stGroup.position.set(LANDMARK_DEFS.shanghaiTower.x, 0, LANDMARK_DEFS.shanghaiTower.z);
   scene.add(stGroup);
 }
 
-// ---- 3. 環球金融中心 SWFC（284, 0, -177）斜め回転・全周ガラス・開口部照明 ----
+// ---- 3. 環球金融中心 SWFC（OSM実座標 289.0, 0, -176.9）斜め回転・全周ガラス・開口部照明 ----
 function buildSWFC(scene){
   const swfc = new THREE.Group();
   const shape = new THREE.Shape();
@@ -288,12 +303,12 @@ function buildSWFC(scene){
 
   addBeacon(swfc, -9.5, 493, 0, 1.0, 0.5);
   addBeacon(swfc, 9.5, 493, 0, 1.0, 2.0);
-  swfc.position.set(284, 0, -177);
+  swfc.position.set(LANDMARK_DEFS.swfc.x, 0, LANDMARK_DEFS.swfc.z);
   swfc.rotation.y = SWFC_ROT_Y;
   scene.add(swfc);
 }
 
-// ---- 4. 金茂大厦（132, 0, -251）仏塔セットバック＋頂上クラウンの暖色照明 ----
+// ---- 4. 金茂大厦（OSM実座標 132.5, 0, -251.7）仏塔セットバック＋頂上クラウンの暖色照明 ----
 function makeJinMaoMaterial(){
   const W = 512, H = 512;
   const colC = document.createElement('canvas'); colC.width = W; colC.height = H;
@@ -383,6 +398,6 @@ function buildJinMao(scene){
   spire.position.y = curY + 31 + spireH * 0.5; jm.add(spire);
   addBeacon(jm, 0, 421.5, 0, 1.1, 1.8);
 
-  jm.position.set(132, 0, -251);
+  jm.position.set(LANDMARK_DEFS.jinMao.x, 0, LANDMARK_DEFS.jinMao.z);
   scene.add(jm);
 }
