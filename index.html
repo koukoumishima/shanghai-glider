@@ -67,9 +67,12 @@ const rand = mulberry32(20260401);
 // シーン・レンダラー・カメラ・トワイライト霧
 // =========================================================
 const scene = new THREE.Scene();
-const HORIZON_COLOR = 0xc99c92; // 急な境目を作らない滑らかな薄暮の水平線色
+// 水平線色。空ドーム下端(uHorizonColor)・背景・フォグで共有し地面外周の境目を溶かす。
+// 暖色ベージュ寄りだと遠景の黄浦江が白っぽく浮くため、わずかに落ち着いた薄暮の青みへ寄せる。
+const HORIZON_COLOR = 0xbf9a96; // 旧 0xc99c92 からトワイライト寄りに微調整
 scene.background = new THREE.Color(HORIZON_COLOR);
-scene.fog = new THREE.Fog(HORIZON_COLOR, 960, 3350);
+// フォグ開始を遠ざけ(960→1250)、近〜中距離の水面が早々にベージュへ溶けないようにする
+scene.fog = new THREE.Fog(HORIZON_COLOR, 1250, 3450);
 
 const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.5, 9500);
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -346,7 +349,7 @@ function makeWaterShimmerTexture(){
 const waterBump = makeWaterBumpTexture();
 const waterShimmer = makeWaterShimmerTexture();
 const waterMat = new THREE.MeshPhysicalMaterial({
-  color: 0x193f54,
+  color: 0x163747, // わずかに深い寒色へ（遠景のベージュ浮きを抑える）
   roughness: 0.11,
   metalness: 0.62,
   clearcoat: 0.92,
@@ -356,7 +359,8 @@ const waterMat = new THREE.MeshPhysicalMaterial({
   emissive: 0xffffff,
   emissiveMap: waterShimmer,
   emissiveIntensity: 0.34,
-  envMapIntensity: 1.75
+  // 遠方の水面が暖色の環境マップを強く映して白く浮くのを抑える(1.75→1.35)
+  envMapIntensity: 1.35
 });
 
 const riverPolys = await (await fetch('river.json')).json();
@@ -1008,6 +1012,7 @@ function addBeacon(parent, x, y, z, scale = 1, phase = 0){
   m.position.set(x, y, z);
   m.scale.setScalar(scale);
   m.userData.phase = phase;
+  m.userData.baseScale = scale; // 距離減衰の基準（animate内で再計算）
   parent.add(m);
   beaconMeshes.push(m);
 }
@@ -1404,8 +1409,9 @@ function addStrut(parent, p1, p2, rTop, rBot, mat){
   stGroup.add(shellMesh);
 
   // 水平フレームリング & 頂上斜めカットの光沢エッジライン
-  const ribMat = new THREE.LineBasicMaterial({ color: 0xbdd6e6, transparent: true, opacity: 0.36 });
-  const crownEdgeMat = new THREE.LineBasicMaterial({ color: makeGlowColor(0xcce6ff, 1.35), toneMapped: false });
+  // 水平フレームリング & 頂上エッジ。至近で白いエッジ線が目立つため控えめに。
+  const ribMat = new THREE.LineBasicMaterial({ color: 0xa9c4d6, transparent: true, opacity: 0.24 });
+  const crownEdgeMat = new THREE.LineBasicMaterial({ color: makeGlowColor(0xbcd6ea, 1.05), transparent: true, opacity: 0.8, toneMapped: false });
   for (let z = 1; z <= 9; z++) {
     const t = z / 9, scale = 1 - 0.52 * Math.pow(t, 0.94), rot = t * 2.18;
     const rPts = [];
@@ -1429,7 +1435,7 @@ function addStrut(parent, p1, p2, rTop, rBot, mat){
       const crownMax = H - 28 * t * (0.5 - 0.5 * Math.cos(a));
       ePts.push(new THREE.Vector3(Math.cos(a + rot) * r, t * crownMax, Math.sin(a + rot) * r));
     }
-    const rLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints(ePts), new THREE.LineBasicMaterial({ color: 0xbfe0f7, transparent: true, opacity: 0.45 }));
+    const rLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints(ePts), new THREE.LineBasicMaterial({ color: 0xadcfe6, transparent: true, opacity: 0.30 }));
     rLine.renderOrder = 4;
     stGroup.add(rLine);
   }
@@ -1562,8 +1568,10 @@ function makeJinMaoMaterial(){
   const metalTrimMat = new THREE.MeshStandardMaterial({
     color: 0xd4c8ae, roughness: 0.24, metalness: 0.80, envMapIntensity: 1.55
   });
+  // クラウンの暖色ライトアップ。Bloom(threshold 0.84)で白〜黄に飛びやすいため
+  // 発光を抑え(0.95→0.6)、落ち着いた琥珀色へ寄せる。
   const crownGlowMat = new THREE.MeshStandardMaterial({
-    color: 0xf4dca8, emissive: 0xffc878, emissiveIntensity: 0.95, roughness: 0.3, metalness: 0.45
+    color: 0xe8cd9a, emissive: 0xe0a24e, emissiveIntensity: 0.6, roughness: 0.3, metalness: 0.45
   });
 
   const weights = [];
@@ -1656,8 +1664,10 @@ const DEAD_ZONE = 10;   // px
 const MAX_RADIUS = 110; // px
 const KNOB_MAX = 42;    // 表示上の最大移動量 px
 
-let heading = 1.346, pitch = -0.025, speed = 36;
-let pos = new THREE.Vector3(-950, 330, 0);
+// 初期視点：手前の高層ビル(約 -299,-395,h250)が東方明珠塔の下球・脚元に重ならないよう
+// カメラをわずかに高く・北寄りへ。4大ランドマークと上海中心の上端は画面内に維持。
+let heading = 1.30, pitch = -0.025, speed = 36;
+let pos = new THREE.Vector3(-950, 360, 30);
 
 let dragging = false, activePointerId = null;
 let anchorX = 0, anchorY = 0;
@@ -1727,6 +1737,7 @@ addEventListener('keyup', e => { keys.delete(e.code); });
 const clock = new THREE.Clock();
 let elapsed = 0;
 const tmpPt = new THREE.Vector3(), tmpTan = new THREE.Vector3(), tmpSide = new THREE.Vector3();
+const beaconWorld = new THREE.Vector3();
 
 function animate(){
   requestAnimationFrame(animate);
@@ -1739,11 +1750,16 @@ function animate(){
   waterShimmer.offset.x = Math.sin(elapsed * 0.25) * 0.025;
   waterShimmer.offset.y = elapsed * 0.012;
 
-  // 航空障害灯の点滅
+  // 航空障害灯の点滅 ＋ 至近で赤丸が大きく見えすぎないよう距離でサイズを抑える
   for (let i = 0; i < beaconMeshes.length; i++) {
     const bm = beaconMeshes[i];
     const on = Math.sin(elapsed * 2.8 + bm.userData.phase) > 0.15;
     bm.material.color.copy(on ? makeGlowColor(0xff2c2c, 1.9) : new THREE.Color(0x3a1010));
+    // カメラから近いほど小さく（約90m以下で最大0.5倍まで縮小、遠方は等倍）
+    bm.getWorldPosition(beaconWorld);
+    const d = camera.position.distanceTo(beaconWorld);
+    const k = THREE.MathUtils.clamp((d - 55) / (260 - 55), 0, 1);
+    bm.scale.setScalar(bm.userData.baseScale * (0.5 + 0.5 * k));
   }
 
   // 観光船・フェリーの往復航行
