@@ -45,7 +45,7 @@ let heading=0,pitch=-0.04,speed=42,pos=new THREE.Vector3(0,190,700);
 let dragging=false,lastX=0,lastY=0,turn=0,climb=0;
 addEventListener('pointerdown',e=>{dragging=true;lastX=e.clientX;lastY=e.clientY;});
 addEventListener('pointerup',()=>{dragging=false;turn=0;climb=0;});
-addEventListener('pointermove',e=>{if(!dragging)return;turn=THREE.MathUtils.clamp((e.clientX-lastX)/90,-1,1);climb=THREE.MathUtils.clamp((lastY-e.clientY)/90,-1,1);});
+addEventListener('pointermove',e=>{if(!dragging)return;turn=THREE.MathUtils.clamp((e.clientX-lastX)/90,-1,1);climb=THREE.MathUtils.clamp((e.clientY-lastY)/90,-1,1);});
 const clock=new THREE.Clock();
 function animate(){requestAnimationFrame(animate);const dt=Math.min(clock.getDelta(),.05);
 heading-=turn*dt*.85;pitch=THREE.MathUtils.clamp(pitch+climb*dt*.45,-.42,.32);
