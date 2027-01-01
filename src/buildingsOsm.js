@@ -27,40 +27,62 @@ async function loadOverrides(){
   }
 }
 
-// 薄暮の「点き始め」窓明かり用の実寸タイル emissive テクスチャ(列×行の窓、一部だけ点灯)。
-// glass 系は細かめ・暖/寒ミックス、石造系は小窓で暖色寄り。色マップ側は枠だけ薄く。
+// カーテンウォール用の「完全不透明」color テクスチャ(白〜淡色ベース)と、
+// 「点き始め」窓明かりの emissive テクスチャをペアで生成する。
+//   ★ color は必ず不透明で塗りつぶす(透明領域 RGB=0 による黒潰れを防ぐ)。白基調なので
+//     material.color を掛けても暗くならず、ガラスらしいフロア帯・方立・パネルのムラが出る。
 let _winCache = null;
-function windowTextures(warm){
+function curtainTextures(warm){
   const W = 256, H = 256;
   const colC = document.createElement('canvas'); colC.width = W; colC.height = H;
   const emiC = document.createElement('canvas'); emiC.width = W; emiC.height = H;
   const gc = colC.getContext('2d'), ge = emiC.getContext('2d');
-  gc.clearRect(0, 0, W, H); ge.fillStyle = '#000'; ge.fillRect(0, 0, W, H);
+  // color ベース: 不透明な淡色(ほぼ白)。material.color で着色される前提。
+  gc.fillStyle = warm ? '#ece7df' : '#dfe6ee';
+  gc.fillRect(0, 0, W, H);
+  ge.fillStyle = '#000'; ge.fillRect(0, 0, W, H);
+
   const r = mulberry32(warm ? 7321 : 4517);
   const rows = 22, cols = 16, rh = H / rows, cw = W / cols;
+
+  // パネルごとの明度ムラ(ガラスの反射の濃淡)
   for (let row = 0; row < rows; row++) {
-    const floorLit = r() < 0.4 ? 1.5 : 0.5;
     for (let col = 0; col < cols; col++) {
-      const wx = col * cw + cw * 0.18, wy = row * rh + rh * 0.22;
-      const ww = cw * 0.64, wh = rh * 0.5;
-      // 枠(色マップ側): ごく薄いマリオン
-      gc.fillStyle = 'rgba(20,24,30,0.25)';
-      gc.fillRect(col * cw + 1, row * rh + 1, cw - 2, rh - 2);
-      if (r() < 0.12 * floorLit) {
-        const pal = warm ? ['#ffce8e', '#ffd9a6', '#f3c17a'] : ['#ffd79a', '#cfe0ef', '#e7d4b0'];
+      const shade = 200 + Math.floor(r() * 46); // 200..245(不透明・明るめ)
+      const tintB = warm ? shade - 6 : shade + 6;
+      gc.fillStyle = `rgb(${shade},${shade},${tintB})`;
+      gc.fillRect(col * cw + 1.2, row * rh + 1.2, cw - 2.4, rh - 2.4);
+    }
+  }
+  // 水平マリオン(フロア帯): やや濃いライン
+  gc.fillStyle = warm ? 'rgba(120,112,98,0.85)' : 'rgba(96,108,124,0.85)';
+  for (let row = 0; row <= rows; row++) gc.fillRect(0, row * rh, W, 1.6);
+  // 縦方立: 細め
+  gc.fillStyle = warm ? 'rgba(130,122,108,0.55)' : 'rgba(104,116,132,0.55)';
+  for (let col = 0; col <= cols; col++) gc.fillRect(col * cw, 0, 1.2, H);
+
+  // 窓明かり(emissive): コントラスト・密度を上げ、明るい外壁でも光って見えるように。
+  for (let row = 0; row < rows; row++) {
+    const floorLit = r() < 0.45 ? 1.8 : 0.5;
+    for (let col = 0; col < cols; col++) {
+      const wx = col * cw + cw * 0.16, wy = row * rh + rh * 0.20;
+      const ww = cw * 0.68, wh = rh * 0.56;
+      if (r() < 0.2 * floorLit) {
+        const pal = warm ? ['#ffd89a', '#ffe6bc', '#f7c983'] : ['#ffe0a6', '#cfe4f5', '#eadcba'];
         const c = pal[Math.floor(r() * pal.length)];
-        ge.fillStyle = c; ge.globalAlpha = 0.55 + r() * 0.4;
+        ge.fillStyle = c; ge.globalAlpha = 0.75 + r() * 0.25;
         ge.fillRect(wx, wy, ww, wh); ge.globalAlpha = 1;
       }
     }
   }
+
   const map = new THREE.CanvasTexture(colC);
   const emi = new THREE.CanvasTexture(emiC);
   [map, emi].forEach(t => { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; });
   return { map, emi };
 }
 function getWindowTex(warm){
-  if (!_winCache) _winCache = { warm: windowTextures(true), cool: windowTextures(false) };
+  if (!_winCache) _winCache = { warm: curtainTextures(true), cool: curtainTextures(false) };
   return warm ? _winCache.warm : _winCache.cool;
 }
 
@@ -74,24 +96,28 @@ function osmTagMaterial(colour, material, h, area){
   const key = `${colour || ''}|${m}|${isGlass ? 'g' : 's'}`;
   if (_osmMatCache.has(key)) return _osmMatCache.get(key);
   let color;
-  try { color = new THREE.Color(colour || (isGlass ? '#8fb0c8' : '#b8b0a4')); }
-  catch (_) { color = new THREE.Color(isGlass ? '#8fb0c8' : '#b8b0a4'); }
-  // 暗すぎる指定色は薄暮で真っ黒に沈むため、最低限の明度を確保(HSL の L を底上げ)。
+  try { color = new THREE.Color(colour || (isGlass ? '#9fb6c8' : '#b8b0a4')); }
+  catch (_) { color = new THREE.Color(isGlass ? '#9fb6c8' : '#b8b0a4'); }
+  // 明度・彩度の正規化: 暗すぎは黒沈み、鮮やかすぎはプラスチック感。薄暮のガラス向けに調整。
   const hsl = { h: 0, s: 0, l: 0 }; color.getHSL(hsl);
-  if (hsl.l < 0.28) color.setHSL(hsl.h, hsl.s, 0.34);
-  const tex = getWindowTex(!isGlass); // 石造系は暖色窓、ガラスは寒色窓
-  // 窓の点き始めは emissiveMap のみで表現する。
-  // ※ 以前は color 用 map も付けていたが、その canvas が「ほぼ透明(=RGB 0)」だったため
-  //   map×color が黒に潰れ、金属ガラス(metalness 高)と相まって壁が真っ黒になっていた。
-  //   → color map は使わず solid color + emissiveMap に変更(黒潰れ解消)。
+  let s = hsl.s, l = hsl.l;
+  if (l < 0.30) l = 0.36;                       // 暗すぎ→底上げ
+  if (isGlass && s > 0.45) s = 0.45;            // 鮮やかすぎ(#CFB53B 等)→彩度を落とす
+  if (isGlass) l = Math.min(Math.max(l, 0.5), 0.74); // ガラスは明るめレンジへ
+  color.setHSL(hsl.h, s, l);
+
+  const tex = getWindowTex(!isGlass);           // 石造系=暖色窓、ガラス=寒色窓
+  // 不透明カーテンウォール color map + 窓 emissive map の両方を使う(のっぺり解消)。
   const repU = 3, repV = 6;
+  const map = tex.map.clone(); map.needsUpdate = true; map.repeat.set(repU, repV);
   const emi = tex.emi.clone(); emi.needsUpdate = true; emi.repeat.set(repU, repV);
   const mat = new THREE.MeshStandardMaterial({
-    color,
-    emissive: 0xffffff, emissiveMap: emi, emissiveIntensity: isGlass ? 0.5 : 0.55,
-    roughness: isGlass ? 0.28 : (/brick|stone/.test(m) ? 0.88 : 0.72),
-    metalness: isGlass ? 0.45 : 0.08,   // 金属感を下げ、薄暮で黒沈みしにくく
-    envMapIntensity: isGlass ? 1.25 : 0.5,
+    color, map,
+    emissive: 0xffffff, emissiveMap: emi,
+    emissiveIntensity: isGlass ? 0.85 : 0.7,    // 明るい外壁でも窓が見えるよう引き上げ
+    roughness: isGlass ? 0.24 : (/brick|stone/.test(m) ? 0.88 : 0.72),
+    metalness: isGlass ? 0.5 : 0.08,
+    envMapIntensity: isGlass ? 1.35 : 0.5,
   });
   _osmMatCache.set(key, mat);
   return mat;

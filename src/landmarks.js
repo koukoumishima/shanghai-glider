@@ -21,6 +21,8 @@ export const LANDMARK_DEFS = {
                    credit: '"Oriental Pearl Shanghai" by Drosovila (CC BY-NC)' },
   shanghaiTower: { x: 119.1,  z: -63.9,  excludeR: 40, rotDeg: 130.6,
                    modelPath: 'assets/models/shanghai_tower.glb', targetHeight: 632,   yawOffset: 0,
+                   // 上部曲面の白い反射グレア(Bloom白飛び)を抑える: 反射控えめ＋少しザラつかせる。
+                   envScale: 0.72, roughnessBoost: 0.1,
                    credit: '"Shanghai Tower" by NanoRay (CC BY)' },
   swfc:          { x: 289.0,  z: -176.9, excludeR: 38, rotDeg: 175.0,
                    modelPath: 'assets/models/swfc.glb',           targetHeight: 487.4, yawOffset: 0,
@@ -46,8 +48,8 @@ export const LANDMARK_DEFS = {
                    ],
                    // 本体全体(FrontSide_0/BackSide_0)の半透明。スカスカ回避で元値寄り(0.85)。
                    doubleSide: true, glassMode: 'smoked', glassOpacity: 0.85,
-                   // 薄暮なじませ: 白浮きを抑え、わずかに暖色を落とした寒色寄りへ。
-                   envScale: 0.65, roughnessBoost: 0.14, tint: '#b2b6bd',
+                   // 沈みすぎ(濃い茶灰)を解消: 反射を戻し金属感/階層を出す。シルバー寄り tint。
+                   envScale: 0.85, roughnessBoost: 0.05, tint: '#cdd2d8',
                    credit: '"Jin Mao Tower" by Void.com (CC BY)' },
 };
 
