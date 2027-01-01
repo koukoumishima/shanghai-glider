@@ -141,7 +141,7 @@ function normalize(root, def, renderer){
   const finalBox = new THREE.Box3().setFromObject(root);
   const fsize = new THREE.Vector3(); finalBox.getSize(fsize);
   const fcenter = new THREE.Vector3(); finalBox.getCenter(fcenter);
-  console.info(`glb[${def.modelPath}]`, {
+  console.log(`glb[${def.modelPath}]`, {
     removedMeshes: removed.length,
     removedMaterials: [...new Set(removed.flatMap(r => r.materials))],
     sizeAfter: { x: +fsize.x.toFixed(1), y: +fsize.y.toFixed(1), z: +fsize.z.toFixed(1) },

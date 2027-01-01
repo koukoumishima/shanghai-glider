@@ -141,11 +141,13 @@ function buildWallGeo(poly, yBottom, yTop){
   const depth = yTop - yBottom;
   if (depth <= 0.5) return null;
 
-  // 巻き順を CCW(面積>0)に正規化して外向き法線を安定化
+  // 巻き順を CCW に正規化。この座標系(+Z が手前, +Y 俯瞰)では signedArea<0 が CCW。
+  //   辺 A->B, dx=bx-ax, dz=bz-az の外向き法線は (-dz, 0, dx)/len。
+  //   三角形 (a0,b0,b1),(a0,b1,a1)(a0/b0=yBottom, a1/b1=yTop) で外向き面になる(数値検証済)。
   let ring = poly;
-  if (signedArea(poly) < 0) ring = poly.slice().reverse();
+  if (signedArea(poly) > 0) ring = poly.slice().reverse();  // ★ >0 のとき反転して <0(CCW)へ
 
-  const pos = [], uv = [], idx = [];
+  const pos = [], nor = [], uv = [], idx = [];
   let perim = 0;
   const n = ring.length;
   for (let i = 0; i < n; i++) {
@@ -153,22 +155,27 @@ function buildWallGeo(poly, yBottom, yTop){
     const [x2, z2] = ring[(i + 1) % n];
     if (!Number.isFinite(x1) || !Number.isFinite(z1) ||
         !Number.isFinite(x2) || !Number.isFinite(z2)) continue; // NaN/Inf 防御
-    const ax = x1, az = z1, bx = x2, bz = z2;     // ★ ワールド Z = +z(屋根と一致)
-    const segLen = Math.hypot(bx - ax, bz - az);
+    const ax = x1, az = z1, bx = x2, bz = z2;     // ワールド Z = +z(屋根と一致)
+    const dx = bx - ax, dz = bz - az;
+    const segLen = Math.hypot(dx, dz);
     if (!(segLen > 1e-4)) continue;               // 重複頂点/極短辺スキップ(0割り防止)
+    const nx = -dz / segLen, nz = dx / segLen;    // 外向き法線(Y=0)
     const u0 = perim, u1 = perim + segLen;
     perim += segLen;
     const base = pos.length / 3;
+    // a0,b0(下) a1,b1(上)
     pos.push(ax, yBottom, az,  bx, yBottom, bz,  bx, yTop, bz,  ax, yTop, az);
+    nor.push(nx, 0, nz,  nx, 0, nz,  nx, 0, nz,  nx, 0, nz);
     uv.push(u0, yBottom,  u1, yBottom,  u1, yTop,  u0, yTop);
+    // 外向き三角形: (a0,b0,b1),(a0,b1,a1) = base,base+1,base+2 / base,base+2,base+3
     idx.push(base, base + 1, base + 2,  base, base + 2, base + 3);
   }
   if (pos.length === 0) return null;
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
   g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   g.setIndex(idx);
-  g.computeVertexNormals();
   return finalizeGeo(g, 'wall');
 }
 
@@ -223,12 +230,16 @@ export async function buildBuildingsOsm(scene, river){
     if (!b) { b = { mat, kind, geos: [] }; buckets.set(mat, b); }
     return b;
   }
-  let queuedWall = 0, queuedRoof = 0;
+  let queuedWall = 0, queuedRoof = 0, pairSkipped = 0;
+  // 壁と屋根はペアで追加。壁が作れない(null/頂点0/NaN破棄)場合は屋根も追加せず、
+  // 屋根だけが空中に孤立しないようにする。戻り値: 壁が成立したか(屋上ディテールの可否)。
   function queueExtruded(poly, yBottom, yTop, wallMat, roofMat){
     const wg = buildWallGeo(poly, yBottom, yTop);
-    if (wg) { bucketFor(wallMat, 'wall').geos.push(wg); queuedWall++; }
+    if (!wg) { pairSkipped++; return false; }     // 壁不成立 → 屋根もスキップ
+    bucketFor(wallMat, 'wall').geos.push(wg); queuedWall++;
     const rg = buildRoofGeo(poly, yTop);
     if (rg) { bucketFor(roofMat, 'roof').geos.push(rg); queuedRoof++; }
+    return true;
   }
 
   const parapetTransforms = [];
@@ -299,14 +310,14 @@ export async function buildBuildingsOsm(scene, river){
       // building:part: min_height..height を立体化(床を浮かせる)
       const yBottom = (rec.min_h != null) ? rec.min_h : 0;
       const pm = chooseMaterials(rec, h, isBund);
-      queueExtruded(poly, yBottom, h, pm.wallMat, pm.roofMat);
-      drawnParts++;
+      if (queueExtruded(poly, yBottom, h, pm.wallMat, pm.roofMat)) drawnParts++;
       // part 群は親の屋上扱いが難しいので ① では屋上ディテールを付けない
       continue;
     }
 
     const { roofMat, wallMat } = chooseMaterials(rec, h, isBund);
-    queueExtruded(poly, 0, h, wallMat, roofMat);
+    // 壁が成立しなければ屋上ディテールも付けない(孤立パラペット防止)
+    if (!queueExtruded(poly, 0, h, wallMat, roofMat)) continue;
     drawnPlain++;
 
     // 屋上ディテール(既存 buildings.js と同等のルール)
@@ -417,12 +428,14 @@ export async function buildBuildingsOsm(scene, river){
       transparent: !!mat.transparent, side: mat.side,
     });
   }
-  // 脱落していないことの検証ログ(壁+屋根ジオメトリ数 = マージ元総数)。
-  console.info('buildingsOsm merge:', {
-    noMerge: NO_MERGE, drawnPlain, drawnParts, queuedWall, queuedRoof,
+  // 脱落していないことの検証ログ。console.log で確実に出す(Info フィルタに依存しない)。
+  console.log('buildingsOsm merge:', {
+    noMerge: NO_MERGE, drawnPlain, drawnParts, queuedWall, queuedRoof, pairSkipped,
     mergeSourceGeos: mergedGeosTotal, mergedMeshes, individualMeshes, mergedTris
   });
-  console.info('buildingsOsm buckets', bucketReport);
+  // バケット一覧は console.table で見やすく(未対応環境は console.log にフォールバック)。
+  if (typeof console.table === 'function') console.table(bucketReport);
+  else console.log('buildingsOsm buckets', bucketReport);
 
   if (parapetTransforms.length > 0) {
     const inst = new THREE.InstancedMesh(
