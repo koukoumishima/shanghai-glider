@@ -15,7 +15,7 @@ import { addBeacon } from './beacons.js';
 // rotDeg は OSM フットプリント長辺の向き（B の刷新で実向きに合わせる際の基準）。
 export const LANDMARK_DEFS = {
   pearl:         { x: -450.5, z: -766.6, excludeR: 65, rotDeg: 0 },
-  shanghaiTower: { x: 119.1,  z: -63.9,  excludeR: 32, rotDeg: 130.6 },
+  shanghaiTower: { x: 119.1,  z: -63.9,  excludeR: 40, rotDeg: 130.6 }, // 外皮裾~45m/ポディウムを覆い、隣接48.7mは残す
   swfc:          { x: 289.0,  z: -176.9, excludeR: 38, rotDeg: 175.0 },
   jinMao:        { x: 132.5,  z: -251.7, excludeR: 45, rotDeg: -90.0 },
 };
@@ -69,15 +69,17 @@ function makePearlSphereTexture(){
 
 function buildPearl(scene){
   const pearl = new THREE.Group();
+  // パール質感を底上げ: 薄暮の環境反射を強め、clearcoat で真珠のようなツヤ。
+  // 上品なピンク〜マゼンタのライトアップを emissive で。
   const sphereMat = new THREE.MeshPhysicalMaterial({
     map: makePearlSphereTexture(),
-    roughness: 0.19,
-    metalness: 0.62,
-    clearcoat: 0.88,
-    clearcoatRoughness: 0.14,
-    emissive: 0x3b0f26,
-    emissiveIntensity: 0.30,
-    envMapIntensity: 1.55
+    roughness: 0.15,
+    metalness: 0.58,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.10,
+    emissive: 0x5a1438,
+    emissiveIntensity: 0.34,
+    envMapIntensity: 1.85
   });
   const colMat = new THREE.MeshStandardMaterial({ color: 0xd9d2cc, roughness: 0.34, metalness: 0.42, envMapIntensity: 1.05 });
   const ringMat = new THREE.MeshStandardMaterial({ color: 0xe8e2ec, roughness: 0.22, metalness: 0.72, envMapIntensity: 1.35 });
@@ -203,23 +205,8 @@ function buildShanghaiTower(scene){
   shellMesh.renderOrder = 3;
   stGroup.add(shellMesh);
 
-  // 水平フレームリング & 頂上エッジ。至近で白いエッジ線が目立つため控えめに。
-  const ribMat = new THREE.LineBasicMaterial({ color: 0xa9c4d6, transparent: true, opacity: 0.24 });
-  const crownEdgeMat = new THREE.LineBasicMaterial({ color: makeGlowColor(0xbcd6ea, 1.05), transparent: true, opacity: 0.8, toneMapped: false });
-  for (let z = 1; z <= 9; z++) {
-    const t = z / 9, scale = 1 - 0.52 * Math.pow(t, 0.94), rot = t * 2.18;
-    const rPts = [];
-    for (let i = 0; i <= seg; i++) {
-      const a = (i / seg) * Math.PI * 2;
-      const r = 45.25 * scale * (1 + 0.16 * Math.cos(a * 3));
-      const crownMax = H - 28 * t * (0.5 - 0.5 * Math.cos(a));
-      rPts.push(new THREE.Vector3(Math.cos(a + rot) * r, t * crownMax, Math.sin(a + rot) * r));
-    }
-    const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(rPts), z === 9 ? crownEdgeMat : ribMat);
-    line.renderOrder = 4;
-    stGroup.add(line);
-  }
-  // らせん状の外殻リッジ光沢ライン（3本）
+  // 水平フレームリングは白い境界線筋の主因だったため廃止。
+  // ねじれを示すらせんリッジのみ、ごく控えめ・寒色寄りで残す(白浮きしない)。
   for (let k = 0; k < 3; k++) {
     const a = k * Math.PI * 2 / 3;
     const ePts = [];
@@ -229,10 +216,24 @@ function buildShanghaiTower(scene){
       const crownMax = H - 28 * t * (0.5 - 0.5 * Math.cos(a));
       ePts.push(new THREE.Vector3(Math.cos(a + rot) * r, t * crownMax, Math.sin(a + rot) * r));
     }
-    const rLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints(ePts), new THREE.LineBasicMaterial({ color: 0xadcfe6, transparent: true, opacity: 0.30 }));
+    const rLine = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints(ePts),
+      new THREE.LineBasicMaterial({ color: 0x8fb2cc, transparent: true, opacity: 0.16 })
+    );
     rLine.renderOrder = 4;
     stGroup.add(rLine);
   }
+
+  // 斜めカット頂部クラウンのライトアップ(控えめなブルー面発光の冠)
+  const crownMat = new THREE.MeshBasicMaterial({ color: makeGlowColor(0x7fc4ef, 1.2), toneMapped: false });
+  const crownRing = new THREE.Mesh(new THREE.TorusGeometry(15.5, 0.9, 10, 40), crownMat);
+  crownRing.rotation.x = Math.PI / 2; crownRing.position.y = H - 10; stGroup.add(crownRing);
+
+  // 足元ポディウムの整合: 外皮裾(半径~45m)と地面の隙間を埋める低い台座。
+  // 近隣の実在ビルを避けるため控えめな径(44m)・低高(12m)。除外半径は DEFS で 40m に拡大済み。
+  const podiumMat = new THREE.MeshStandardMaterial({ color: 0x3a4a5a, roughness: 0.6, metalness: 0.4, envMapIntensity: 0.8 });
+  const podium = new THREE.Mesh(new THREE.CylinderGeometry(40, 44, 12, 40), podiumMat);
+  podium.position.y = 6; stGroup.add(podium);
 
   addBeacon(stGroup, 0, H + 2, 0, 1.25, 1.1);
   stGroup.position.set(LANDMARK_DEFS.shanghaiTower.x, 0, LANDMARK_DEFS.shanghaiTower.z);
@@ -240,69 +241,113 @@ function buildShanghaiTower(scene){
 }
 
 // ---- 3. 環球金融中心 SWFC（OSM実座標 289.0, 0, -176.9）斜め回転・全周ガラス・開口部照明 ----
+// 上海環球金融中心(森ビル) 492m。正方形基部から 2 面が斜めに削ぎ落とされ、
+// 上端がシャープな水平エッジ(栓抜き形)へ収束。頂部に横長の台形開口部。
+// ロフト(断面補間)で滑らかなガラス曲面を作り、継ぎ目の目立つ押し出しハリボテを解消する。
 function buildSWFC(scene){
   const swfc = new THREE.Group();
-  const shape = new THREE.Shape();
-  shape.moveTo(-34, 0);
-  shape.lineTo(34, 0);
-  shape.lineTo(10, 492);
-  shape.lineTo(-10, 492);
-  shape.closePath();
+  const H = 487.4;          // 屋根高(尖らせる水平エッジ)
+  const HALF = 29.0;        // 基部正方形の半辺(約58m角)
+  const TOP_HALF_X = 30.0;  // 上端エッジの X 半幅(横長スラブ)
+  const segV = 120;         // 縦分割(曲面を滑らかに)
 
-  const hole = new THREE.Path();
-  hole.moveTo(-13, 405);
-  hole.lineTo(13, 405);
-  hole.lineTo(8, 470);
-  hole.lineTo(-8, 470);
-  hole.closePath();
-  shape.holes.push(hole);
+  // 断面: 高さ t(0..1) で halfX(t) × halfZ(t) の矩形。
+  //  - halfZ は上へ行くほど 0 近くまで細る(前後面が対角線状に削がれて knife-edge に)。
+  //  - halfX はほぼ維持しつつ頂部でわずかに広がり横長スラブを作る。
+  const halfX = t => HALF + (TOP_HALF_X - HALF) * Math.pow(t, 1.4);
+  const halfZ = t => {
+    // 下部はほぼ square、上へ行くほど薄く。最後は 1.2m まで残して面を保つ。
+    const k = 1 - Math.pow(t, 1.18);
+    return Math.max(1.2, HALF * k);
+  };
 
-  const geo = new THREE.ExtrudeGeometry(shape, { depth: 52, bevelEnabled: false, UVGenerator: metricUVGenerator });
-  geo.translate(0, 0, -26);
-
-  // 正面も側面もダークブルー〜銀のカーテンウォール反射ガラス＆細かい水平マリオンで統一
-  const swfcGlass = makeGlassCurtainMaterial([68, 108, 146], '#314b63', 0.10, 601, 36, 84, {
-    rows: 24, cols: 14, horizontalDominant: true, mechEvery: 6,
-    metalness: 0.80, envMapIntensity: 1.68, emissiveIntensity: 0.30
-  });
-  const swfcSideGlass = makeGlassCurtainMaterial([58, 92, 126], '#293e54', 0.06, 602, 36, 84, {
-    rows: 24, cols: 10, horizontalDominant: true, mechEvery: 6,
-    metalness: 0.82, envMapIntensity: 1.60, emissiveIntensity: 0.18
-  });
-  swfc.add(new THREE.Mesh(geo, [swfcGlass, swfcSideGlass]));
-
-  swfc.add(new THREE.LineSegments(
-    new THREE.EdgesGeometry(geo, 18),
-    new THREE.LineBasicMaterial({ color: 0xaac6de, transparent: true, opacity: 0.56 })
-  ));
-
-  // 斜め・横フレーム線（前後面）
-  const bracePts = [];
-  const halfWidthAtY = y => 34 - (24 * (y / 492));
-  for (let y = 40; y < 400; y += 60) {
-    const w = halfWidthAtY(y) + 0.35;
-    bracePts.push(-w, y, 26.35, w, y, 26.35, -w, y, -26.35, w, y, -26.35);
-    if (y + 60 <= 400) {
-      const w2 = halfWidthAtY(y + 60) + 0.35;
-      bracePts.push(-w, y, 26.35, w2, y + 60, 26.35, w, y, 26.35, -w2, y + 60, 26.35);
-      bracePts.push(-w, y, -26.35, w2, y + 60, -26.35, w, y, -26.35, -w2, y + 60, -26.35);
+  // ロフト本体(4 面)。上端は薄いスラブ、底は square。
+  const pts = [], uvs = [], idx = [];
+  const ring = t => {
+    const hx = halfX(t), hz = halfZ(t), y = t * H;
+    // 前(+Z), 右(+X), 後(-Z), 左(-X) を 4 頂点で(水平マリオンは UV で表現)
+    return [
+      [-hx, y, hz], [hx, y, hz],   // 前面(台形に削がれる大面)
+      [hx, y, -hz], [-hx, y, -hz], // 後面
+    ];
+  };
+  for (let j = 0; j <= segV; j++) {
+    const t = j / segV;
+    const r = ring(t);
+    for (let k = 0; k < 4; k++) {
+      pts.push(r[k][0], r[k][1], r[k][2]);
+      uvs.push(k / 4, t);   // 面ごとの U、縦方向 V(実寸マリオン用は後段 repeat で調整)
     }
   }
-  const braceGeo = new THREE.BufferGeometry();
-  braceGeo.setAttribute('position', new THREE.Float32BufferAttribute(bracePts, 3));
-  swfc.add(new THREE.LineSegments(braceGeo, new THREE.LineBasicMaterial({ color: 0xa2c0da, transparent: true, opacity: 0.44 })));
+  const stride = 4;
+  for (let j = 0; j < segV; j++) {
+    for (let k = 0; k < 4; k++) {
+      const a = j * stride + k;
+      const b = j * stride + (k + 1) % 4;
+      const c = a + stride;
+      const d = b + stride;
+      idx.push(a, c, b, b, c, d);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
 
-  // 台形開口部の内縁に青白〜暖白の建築照明アクセント
-  const holeGlowMat = new THREE.MeshBasicMaterial({ color: makeGlowColor(0xdbeeff, 1.35), toneMapped: false });
-  [26.15, -26.15].forEach(zPos => {
-    addStrut(swfc, [-13, 405, zPos], [13, 405, zPos], 0.55, 0.55, holeGlowMat);
-    addStrut(swfc, [13, 405, zPos], [8, 470, zPos], 0.45, 0.45, holeGlowMat);
-    addStrut(swfc, [8, 470, zPos], [-8, 470, zPos], 0.55, 0.55, holeGlowMat);
-    addStrut(swfc, [-8, 470, zPos], [-13, 405, zPos], 0.45, 0.45, holeGlowMat);
+  // 継ぎ目の無い滑らかなダークブルー〜銀のカーテンウォール(水平マリオン主体)
+  const glass = makeGlassCurtainMaterial([60, 100, 140], '#2c465e', 0.12, 601, 1 / 2.4, 1 / 9, {
+    rows: 26, cols: 10, horizontalDominant: true, mechEvery: 7,
+    metalness: 0.82, envMapIntensity: 1.72, emissiveIntensity: 0.26, noAO: true
+  });
+  glass.side = THREE.DoubleSide;
+  const body = new THREE.Mesh(geo, glass);
+  swfc.add(body);
+
+  // 底面のフタ(基部正方形)
+  const capMat = new THREE.MeshStandardMaterial({ color: 0x2a3948, roughness: 0.6, metalness: 0.5 });
+  const cap = new THREE.Mesh(new THREE.BoxGeometry(HALF * 2, 3, HALF * 2), capMat);
+  cap.position.y = 1.5; swfc.add(cap);
+
+  // 頂部の台形開口部(97F≈439m 〜 100F≈474m)。横長・コンパクトに。
+  // 前後面(±Z)を貫く穴を、暗い開口面＋内縁のブルー発光＋展望ブリッジで表現。
+  const apTop = 474, apBot = 439;
+  const apHalfTop = 30, apHalfBot = 26;  // 上辺60m / 下辺52m 相当
+  // halfZ がこの高さで作る実際の板厚を取得
+  const tTop = apTop / H, tBot = apBot / H;
+  const zTop = halfZ(tTop), zBot = halfZ(tBot);
+  const apZ = Math.max(zTop, zBot) + 0.2;
+  // 開口の暗い内面(前後2枚)
+  const apInnerMat = new THREE.MeshStandardMaterial({ color: 0x0b1420, roughness: 0.5, metalness: 0.3,
+    emissive: 0x14304a, emissiveIntensity: 0.25 });
+  [apZ, -apZ].forEach(zf => {
+    const s = new THREE.Shape();
+    s.moveTo(-apHalfBot, apBot); s.lineTo(apHalfBot, apBot);
+    s.lineTo(apHalfTop, apTop); s.lineTo(-apHalfTop, apTop); s.closePath();
+    const g = new THREE.ShapeGeometry(s);
+    const m = new THREE.Mesh(g, apInnerMat);
+    m.position.z = zf; if (zf < 0) m.rotation.y = Math.PI;
+    swfc.add(m);
+  });
+  // 内縁ブルー LED ＋ 55m 展望ブリッジ(薄い水平スラブ)
+  const ledMat = new THREE.MeshBasicMaterial({ color: makeGlowColor(0x5ec8ff, 1.5), toneMapped: false });
+  const bridge = new THREE.Mesh(new THREE.BoxGeometry(apHalfBot * 2, 1.6, apZ * 2), ledMat);
+  bridge.position.set(0, apBot + 2, 0); swfc.add(bridge);
+  [apZ + 0.05, -apZ - 0.05].forEach(zf => {
+    addStrut(swfc, [-apHalfBot, apBot, zf], [apHalfBot, apBot, zf], 0.5, 0.5, ledMat);
+    addStrut(swfc, [apHalfBot, apBot, zf], [apHalfTop, apTop, zf], 0.4, 0.4, ledMat);
+    addStrut(swfc, [apHalfTop, apTop, zf], [-apHalfTop, apTop, zf], 0.5, 0.5, ledMat);
+    addStrut(swfc, [-apHalfTop, apTop, zf], [-apHalfBot, apBot, zf], 0.4, 0.4, ledMat);
   });
 
-  addBeacon(swfc, -9.5, 493, 0, 1.0, 0.5);
-  addBeacon(swfc, 9.5, 493, 0, 1.0, 2.0);
+  // 頂部の水平エッジ(横長スラブの上辺)を 1 本の発光バーで強調(薄暮の象徴的ブルー LED)
+  const edgeLedMat = new THREE.MeshBasicMaterial({ color: makeGlowColor(0x4fb4f0, 1.35), toneMapped: false });
+  const topBar = new THREE.Mesh(new THREE.BoxGeometry(TOP_HALF_X * 2, 1.4, halfZ(1) * 2 + 0.4), edgeLedMat);
+  topBar.position.y = H; swfc.add(topBar);
+
+  addBeacon(swfc, -TOP_HALF_X * 0.6, H + 2, 0, 1.0, 0.5);
+  addBeacon(swfc, TOP_HALF_X * 0.6, H + 2, 0, 1.0, 2.0);
+
   swfc.position.set(LANDMARK_DEFS.swfc.x, 0, LANDMARK_DEFS.swfc.z);
   swfc.rotation.y = SWFC_ROT_Y;
   scene.add(swfc);
@@ -364,39 +409,61 @@ function buildJinMao(scene){
     color: 0xe8cd9a, emissive: 0xe0a24e, emissiveIntensity: 0.6, roughness: 0.3, metalness: 0.45
   });
 
-  const weights = [];
-  for (let i = 0; i < 13; i++) weights.push(Math.pow(0.895, i));
-  const wSum = weights.reduce((a, b) => a + b, 0);
-  const shaftTotalH = 342;
-  let curY = 0, curW = 54;
-  for (let i = 0; i < 13; i++) {
-    const h = (weights[i] / wSum) * shaftTotalH;
-    const b1 = new THREE.Mesh(new THREE.BoxGeometry(curW, h, curW * 0.70), finMat);
-    b1.position.y = curY + h * 0.5; jm.add(b1);
-    const b2 = new THREE.Mesh(new THREE.BoxGeometry(curW * 0.70, h, curW), finMat);
-    b2.position.y = curY + h * 0.5; jm.add(b2);
-    const rim = new THREE.Mesh(new THREE.BoxGeometry(curW * 0.90, 1.8, curW * 0.90), i >= 11 ? crownGlowMat : metalTrimMat);
-    rim.position.y = curY + h - 0.9; jm.add(rim);
-    curY += h; curW *= 0.935;
+  // 16 セグメント構成。横幅の絞りはごく控えめ(遠目はほぼ直線の角柱)で、
+  // 上へ行くほど各段の「高さ(縦)」を徐々に短くして竹の節のようなリズムを出す。
+  // 断面は八角柱(正方形の角を落とした中華風)。節に金属リム＋縦リブで格子感。
+  const SEG = 16;
+  const ROOF_H = 385.5;     // 屋根高
+  const baseW = 50;         // 基部の対辺半幅*2 相当
+  const topW = 40;          // 屋根直下の幅(絞りは baseW→topW のごく緩やか)
+  // 段の高さ配分: 上ほど短く(等比 0.93)。合計を ROOF_H に正規化。
+  const segW = [];
+  for (let i = 0; i < SEG; i++) segW.push(Math.pow(0.93, i));
+  const segSum = segW.reduce((a, b) => a + b, 0);
+
+  // 八角形断面ジオメトリ(半径 r)を Y 方向に押し出す箱の代わりに、
+  // CylinderGeometry(8 分割)で節ごとに作る。角は 22.5°回転で中華塔らしく。
+  function octMesh(r, h, mat){
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 8), mat);
+    m.rotation.y = Math.PI / 8; // 辺を正面に
+    return m;
   }
 
-  // 頂上クラウン＋控えめな暖色ライトアップアクセント＋尖塔
-  const crownBase = new THREE.Mesh(new THREE.BoxGeometry(curW * 0.92, 16, curW * 0.92), metalTrimMat);
-  crownBase.position.y = curY + 8; jm.add(crownBase);
-  const crownGlowCore = new THREE.Mesh(new THREE.BoxGeometry(curW * 0.72, 12, curW * 0.72), crownGlowMat);
-  crownGlowCore.position.y = curY + 19; jm.add(crownGlowCore);
-  const crownMid = new THREE.Mesh(new THREE.BoxGeometry(curW * 0.58, 12, curW * 0.58), metalTrimMat);
-  crownMid.position.y = curY + 25; jm.add(crownMid);
-  for (let i = 0; i < 8; i++) {
-    const a = i * Math.PI / 4;
-    const rib = new THREE.Mesh(new THREE.BoxGeometry(1.4, 24, 1.4), metalTrimMat);
-    rib.position.set(Math.cos(a) * curW * 0.42, curY + 20, Math.sin(a) * curW * 0.42);
-    jm.add(rib);
+  let curY = 0;
+  for (let i = 0; i < SEG; i++) {
+    const t0 = i / SEG, t1 = (i + 1) / SEG;
+    const h = (segW[i] / segSum) * ROOF_H;
+    // 幅(対辺半径)はごく緩やかに絞る
+    const rMid = (baseW + (topW - baseW) * ((t0 + t1) / 2)) * 0.5;
+    const seg = octMesh(rMid, h, finMat);
+    seg.position.y = curY + h * 0.5;
+    jm.add(seg);
+    // 節(竹の節): わずかに張り出す金属リム。上位 2 段は暖色クラウン色。
+    const rim = octMesh(rMid * 1.04, 1.8, i >= SEG - 2 ? crownGlowMat : metalTrimMat);
+    rim.position.y = curY + h - 0.9;
+    jm.add(rim);
+    curY += h;
   }
-  const spireH = 420.5 - (curY + 31);
-  const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 3.2, spireH, 10), metalTrimMat);
-  spire.position.y = curY + 31 + spireH * 0.5; jm.add(spire);
-  addBeacon(jm, 0, 421.5, 0, 1.1, 1.8);
+
+  // 尖塔クラウン: 屋根上〜420.5m。階段状に絞った細い尖塔＋暖色ライトアップ。
+  const crownTopW = topW * 0.5;
+  const crownBase = octMesh(crownTopW * 0.92, 10, metalTrimMat);
+  crownBase.position.y = ROOF_H + 5; jm.add(crownBase);
+  const crownGlow = octMesh(crownTopW * 0.66, 8, crownGlowMat);
+  crownGlow.position.y = ROOF_H + 13; jm.add(crownGlow);
+  // 階段状に絞る 3 段
+  let sy = ROOF_H + 18, sr = crownTopW * 0.5;
+  for (let i = 0; i < 3; i++) {
+    const seg = octMesh(sr, 6, metalTrimMat);
+    seg.position.y = sy + 3; jm.add(seg);
+    sy += 6; sr *= 0.62;
+  }
+  // 細い尖塔 → 頂点 420.5m
+  const spireTop = 420.5;
+  const spireH = spireTop - sy;
+  const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 2.2, spireH, 10), metalTrimMat);
+  spire.position.y = sy + spireH * 0.5; jm.add(spire);
+  addBeacon(jm, 0, spireTop + 1, 0, 1.0, 1.8);
 
   jm.position.set(LANDMARK_DEFS.jinMao.x, 0, LANDMARK_DEFS.jinMao.z);
   scene.add(jm);
