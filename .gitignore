@@ -1,0 +1,6 @@
+# Overpass 生データ(再キャリブレーション/再変換用にローカル保持・コミットしない)
+raw_osm.json
+raw_calib.json
+raw_calib_synth.json
+raw_*.json
+tools/__pycache__/
