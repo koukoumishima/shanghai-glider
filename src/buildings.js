@@ -12,14 +12,13 @@ import * as THREE from 'three';
 import { rand, pointInPoly, makeGlowColor } from './util.js';
 import { metricUVGenerator, createBuildingMaterials } from './facades.js';
 import { addBeacon } from './beacons.js';
+import { LANDMARK_DEFS } from './landmarks.js';
 
-// 4大ランドマーク（重複 OSM ビルの除外に使用）
-export const LANDMARKS = [
-  { name: 'pearl', x: -214, z: -453, excludeRadius: 50 },
-  { name: 'shanghaiTower', x: 124, z: -60, excludeRadius: 52 },
-  { name: 'swfc', x: 284, z: -177, excludeRadius: 42 },
-  { name: 'jinMao', x: 132, z: -251, excludeRadius: 45 },
-];
+// 4大ランドマーク（重複 OSM ビルの除外に使用）。
+// 座標・除外半径は landmarks.js の LANDMARK_DEFS(OSM 実座標)を単一の源として参照。
+export const LANDMARKS = Object.entries(LANDMARK_DEFS).map(([name, d]) => ({
+  name, x: d.x, z: d.z, excludeRadius: d.excludeR,
+}));
 
 export function polyStats(poly){
   let sx = 0, sz = 0, area2 = 0, minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
