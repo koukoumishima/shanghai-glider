@@ -39,8 +39,10 @@ box(430,120,70,70,420,glassMat);box(520,-220,60,60,360,glassMat);box(380,320,55,
 // グライダー
 const glider=new THREE.Group();
 const wing=new THREE.Mesh(new THREE.BoxGeometry(14,.25,1.8),new THREE.MeshStandardMaterial({color:0xffffff}));glider.add(wing);
+const tail=new THREE.Mesh(new THREE.BoxGeometry(4.6,.2,1.1),new THREE.MeshStandardMaterial({color:0xffffff}));tail.position.set(0,.35,2.6);glider.add(tail);
+const nose=new THREE.Mesh(new THREE.ConeGeometry(.55,1.6,12),new THREE.MeshStandardMaterial({color:0xe8734a}));nose.rotation.x=-Math.PI/2;nose.position.z=-2.7;glider.add(nose);
 const body=new THREE.Mesh(new THREE.CapsuleGeometry(.55,3.4,4,8),new THREE.MeshStandardMaterial({color:0xe8734a}));
-body.rotation.x=Math.PI/2;glider.add(body);scene.add(glider);
+body.rotation.x=Math.PI/2;body.position.z=-.4;glider.add(body);scene.add(glider);
 let heading=0,pitch=-0.04,speed=42,pos=new THREE.Vector3(0,190,700);
 let dragging=false,lastX=0,lastY=0,turn=0,climb=0;
 addEventListener('pointerdown',e=>{dragging=true;lastX=e.clientX;lastY=e.clientY;});
