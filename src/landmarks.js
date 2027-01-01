@@ -32,6 +32,8 @@ export const LANDMARK_DEFS = {
                    // TextureMaterial_9 は屋上付近の薄い水平板。smoked だと屋上面が透けるため
                    // 既定は keep(透明度そのまま・色/質感のみなじませ)にする。
                    doubleSide: true, glassMode: 'keep',
+                   // 薄暮なじませ: やや暗い寒色寄り・反射控えめに。
+                   envScale: 0.7, roughnessBoost: 0.12, tint: '#aeb8c6',
                    credit: '"Shanghai World Financial Center" by Void.com (CC BY)' },
   jinMao:        { x: 132.5,  z: -251.7, excludeR: 45, rotDeg: -90.0,
                    modelPath: 'assets/models/jin_mao.glb',        targetHeight: 420.5, yawOffset: 0,
@@ -44,6 +46,8 @@ export const LANDMARK_DEFS = {
                    ],
                    // 本体全体(FrontSide_0/BackSide_0)の半透明。スカスカ回避で元値寄り(0.85)。
                    doubleSide: true, glassMode: 'smoked', glassOpacity: 0.85,
+                   // 薄暮なじませ: 白浮きを抑え、わずかに暖色を落とした寒色寄りへ。
+                   envScale: 0.65, roughnessBoost: 0.14, tint: '#b2b6bd',
                    credit: '"Jin Mao Tower" by Void.com (CC BY)' },
 };
 

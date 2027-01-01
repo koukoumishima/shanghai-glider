@@ -131,7 +131,23 @@ function normalize(root, def, renderer){
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
       mats.forEach(m => {
         if (!m) return;
-        if ('envMapIntensity' in m) m.envMapIntensity = Math.max(m.envMapIntensity ?? 1, 1.2);
+        // 薄暮なじませ(任意): 明るく白浮きするモデルを落ち着かせるための軽い補正。
+        //   envScale: 環境反射の倍率(既定 1.0。白浮きは <1 に)。
+        //   roughnessBoost: roughness に加算(ザラつかせて反射を散らす)。
+        //   emissiveScale: 自己発光の倍率。tint: 乗算する寒色などの色。
+        if ('envMapIntensity' in m) {
+          const base = m.envMapIntensity ?? 1;
+          m.envMapIntensity = base * (def.envScale != null ? def.envScale : 1.0);
+        }
+        if (def.roughnessBoost != null && 'roughness' in m) {
+          m.roughness = Math.min(1, (m.roughness ?? 0.5) + def.roughnessBoost);
+        }
+        if (def.emissiveScale != null && 'emissiveIntensity' in m) {
+          m.emissiveIntensity = (m.emissiveIntensity ?? 1) * def.emissiveScale;
+        }
+        if (def.tint != null && 'color' in m && m.color) {
+          m.color.multiply(new THREE.Color(def.tint));
+        }
         m.needsUpdate = true;
       });
     }

@@ -76,17 +76,22 @@ function osmTagMaterial(colour, material, h, area){
   let color;
   try { color = new THREE.Color(colour || (isGlass ? '#8fb0c8' : '#b8b0a4')); }
   catch (_) { color = new THREE.Color(isGlass ? '#8fb0c8' : '#b8b0a4'); }
+  // 暗すぎる指定色は薄暮で真っ黒に沈むため、最低限の明度を確保(HSL の L を底上げ)。
+  const hsl = { h: 0, s: 0, l: 0 }; color.getHSL(hsl);
+  if (hsl.l < 0.28) color.setHSL(hsl.h, hsl.s, 0.34);
   const tex = getWindowTex(!isGlass); // 石造系は暖色窓、ガラスは寒色窓
-  // 実寸 repeat: 窓 1 枚 ~4m 相当。タイル数は面の想定サイズで決め打ち(遠景でも破綻しにくい値)。
+  // 窓の点き始めは emissiveMap のみで表現する。
+  // ※ 以前は color 用 map も付けていたが、その canvas が「ほぼ透明(=RGB 0)」だったため
+  //   map×color が黒に潰れ、金属ガラス(metalness 高)と相まって壁が真っ黒になっていた。
+  //   → color map は使わず solid color + emissiveMap に変更(黒潰れ解消)。
   const repU = 3, repV = 6;
-  const map = tex.map.clone(); map.needsUpdate = true; map.repeat.set(repU, repV);
   const emi = tex.emi.clone(); emi.needsUpdate = true; emi.repeat.set(repU, repV);
   const mat = new THREE.MeshStandardMaterial({
-    color, map,
-    emissive: 0xffffff, emissiveMap: emi, emissiveIntensity: isGlass ? 0.42 : 0.5,
-    roughness: isGlass ? 0.18 : (/brick|stone/.test(m) ? 0.88 : 0.72),
-    metalness: isGlass ? 0.72 : 0.08,
-    envMapIntensity: isGlass ? 1.5 : 0.5,
+    color,
+    emissive: 0xffffff, emissiveMap: emi, emissiveIntensity: isGlass ? 0.5 : 0.55,
+    roughness: isGlass ? 0.28 : (/brick|stone/.test(m) ? 0.88 : 0.72),
+    metalness: isGlass ? 0.45 : 0.08,   // 金属感を下げ、薄暮で黒沈みしにくく
+    envMapIntensity: isGlass ? 1.25 : 0.5,
   });
   _osmMatCache.set(key, mat);
   return mat;
