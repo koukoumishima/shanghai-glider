@@ -28,7 +28,7 @@ for(const pts of riverPolys){
   mesh.position.y=-1;scene.add(mesh);
 }
 const groundMat=new THREE.MeshStandardMaterial({color:0x9aa88f});
-for(const x of [-650,650]){const g=new THREE.Mesh(new THREE.PlaneGeometry(1100,3000),groundMat);g.rotation.x=-Math.PI/2;g.position.set(x,-3,0);scene.add(g);}
+{const g=new THREE.Mesh(new THREE.PlaneGeometry(4000,4000),groundMat);g.rotation.x=-Math.PI/2;g.position.set(0,-3,0);scene.add(g);}
 // 建物（外灘側は低く、陸家嘴側は高く）
 function windowTexture(base,lit){const c=document.createElement('canvas');c.width=64;c.height=128;const g=c.getContext('2d');g.fillStyle=base;g.fillRect(0,0,64,128);for(let y=6;y<122;y+=10)for(let x=5;x<58;x+=9){g.fillStyle=Math.random()>.55?lit:'rgba(30,45,70,.55)';g.fillRect(x,y,5,6);}const t=new THREE.CanvasTexture(c);return t;}
 const buildingMat=new THREE.MeshStandardMaterial({map:windowTexture('#d9c8ae','#ffe6a8'),roughness:.85});
@@ -67,7 +67,7 @@ if(pos.y>520)pos.y=520;
 pos.x=THREE.MathUtils.clamp(pos.x,-900,900);pos.z=THREE.MathUtils.clamp(pos.z,-1500,1500);
 glider.visible=false;glider.position.copy(pos);glider.rotation.order='YXZ';glider.rotation.y=-heading;glider.rotation.x=pitch*1.6;glider.rotation.z=turn*.75;
 const back=new THREE.Vector3(Math.sin(heading),0,-Math.cos(heading)).multiplyScalar(-34);
-camera.position.set(pos.x*.35,780,pos.z*.35+620);
+camera.position.set(0,1150,950);
 camera.lookAt(0,0,-80);
 renderer.render(scene,camera);}
 animate();
