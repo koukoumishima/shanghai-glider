@@ -28,34 +28,102 @@ function getLoader(){
   return _loaderPromise;
 }
 
-// gltf.scene を「底面 y=0 接地 → targetHeight へ等比スケール → (rotDeg+yawOffset) 回転」し、
-// 影・環境マップ反射を有効化した Group を返す。定義の x,z へ配置済み。
+// マテリアル名が hideMaterials に一致するメッシュを除去(巨大地面プレート等)。
+// メッシュ名は本体と重複しうるため「マテリアル名」で判定する。除去したメッシュを返す。
+function removeByMaterialName(root, hideMaterials){
+  if (!hideMaterials || hideMaterials.length === 0) return [];
+  const hideSet = new Set(hideMaterials);
+  const removed = [];
+  const toRemove = [];
+  root.traverse(obj => {
+    if (!obj.isMesh) return;
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    // どれかのマテリアル名が一致したら除去対象(地面板は単一マテリアルが通例)
+    if (mats.some(m => m && hideSet.has(m.name))) {
+      toRemove.push(obj);
+      removed.push({ mesh: obj.name, materials: mats.map(m => m && m.name).filter(Boolean) });
+    }
+  });
+  toRemove.forEach(obj => { if (obj.parent) obj.parent.remove(obj); });
+  return removed;
+}
+
+// 半透明/ガラス系マテリアルを薄暮になじませる補正。元パラメータをログ用に収集して返す。
+function applyGlass(root, def){
+  const targets = def.targetMaterials ? new Set(def.targetMaterials) : null;
+  const mode = def.glassMode || null; // 'keep' | 'opaque' | 'smoked'
+  const reported = [];
+  root.traverse(obj => {
+    if (!obj.isMesh) return;
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    mats.forEach(m => {
+      if (!m) return;
+      const wasTransparent = !!m.transparent || (m.opacity != null && m.opacity < 1)
+        || (m.transmission != null && m.transmission > 0) || !!m.alphaMap;
+      if (wasTransparent) {
+        reported.push({ material: m.name, transparent: !!m.transparent,
+          opacity: m.opacity, transmission: m.transmission ?? 0, alphaMap: !!m.alphaMap });
+      }
+      // doubleSide はモデル全体 or 指定マテリアルに適用
+      if (def.doubleSide && (!targets || targets.has(m.name))) {
+        m.side = THREE.DoubleSide; m.needsUpdate = true;
+      }
+      // glassMode は対象(指定が無ければ「元々半透明」のマテリアル)に適用
+      const isGlassTarget = targets ? targets.has(m.name) : wasTransparent;
+      if (mode && isGlassTarget) {
+        if (def.glassColor != null && 'color' in m && m.color) m.color.set(def.glassColor);
+        if (def.glassRoughness != null && 'roughness' in m) m.roughness = def.glassRoughness;
+        if (def.glassMetalness != null && 'metalness' in m) m.metalness = def.glassMetalness;
+        if (def.glassEnvIntensity != null && 'envMapIntensity' in m) m.envMapIntensity = def.glassEnvIntensity;
+        if (mode === 'opaque') {
+          m.transparent = false; m.opacity = 1;
+          if ('transmission' in m) m.transmission = 0;
+        } else if (mode === 'smoked') {
+          m.transparent = true;
+          m.opacity = def.glassOpacity != null ? def.glassOpacity : 0.55;
+          if ('transmission' in m) m.transmission = 0;
+        } // 'keep' は透明度そのまま(色/質感のみ補正)
+        m.needsUpdate = true;
+      }
+    });
+  });
+  return reported;
+}
+
+// gltf.scene を正規化: hideMaterials 除去 → (本体のみの)Box3 で X/Z センタリング＆接地 →
+// targetHeight へ等比スケール → (rotDeg+yawOffset) 回転 → ガラス補正 → 影/環境反射。
 function normalize(root, def, renderer){
   const group = new THREE.Group();
   group.add(root);
 
-  // まず回転を適用してから bbox を測る(回転で接地・寸法が変わるため)
+  // 1) 巨大地面プレート等をマテリアル名で除去(Box3 計算から外す)
+  const removed = removeByMaterialName(root, def.hideMaterials);
+
+  // 2) 回転を先に適用(回転で寸法・中心が変わるため)
   const yaw = THREE.MathUtils.degToRad((def.rotDeg || 0) + (def.yawOffset || 0));
   root.rotation.y = yaw;
   root.updateMatrixWorld(true);
 
+  // 3) 本体のみの Box3。jin_mao は原点から X に大きくズレるため中心を原点へ。
   const box = new THREE.Box3().setFromObject(root);
-  const size = new THREE.Vector3();
-  box.getSize(size);
+  const size = new THREE.Vector3(); box.getSize(size);
   const height = size.y || 1;
   const scale = (def.targetHeight || height) / height;
   root.scale.setScalar(scale);
   root.updateMatrixWorld(true);
 
-  // スケール後に再計測して底面を y=0 へ、水平中心を原点へ
+  // 4) スケール後に再計測 → 中心 X/Z を原点へ、底面 min.y を 0 へ
   const box2 = new THREE.Box3().setFromObject(root);
-  const center = new THREE.Vector3();
-  box2.getCenter(center);
+  const center = new THREE.Vector3(); box2.getCenter(center);
   root.position.x += -center.x;
   root.position.z += -center.z;
   root.position.y += -box2.min.y;
+  root.updateMatrixWorld(true);
 
-  // マテリアル: 環境マップ反射と影を有効化(PMREM は scene.environment を自動利用)
+  // 5) ガラス/半透明補正
+  const glassReport = applyGlass(root, def);
+
+  // 6) 影・環境マップ反射
   root.traverse(obj => {
     if (obj.isMesh) {
       obj.castShadow = true;
@@ -67,6 +135,18 @@ function normalize(root, def, renderer){
         m.needsUpdate = true;
       });
     }
+  });
+
+  // 検証ログ(除外メッシュ/マテリアル・正規化後サイズ/中心・半透明マテリアル)
+  const finalBox = new THREE.Box3().setFromObject(root);
+  const fsize = new THREE.Vector3(); finalBox.getSize(fsize);
+  const fcenter = new THREE.Vector3(); finalBox.getCenter(fcenter);
+  console.info(`glb[${def.modelPath}]`, {
+    removedMeshes: removed.length,
+    removedMaterials: [...new Set(removed.flatMap(r => r.materials))],
+    sizeAfter: { x: +fsize.x.toFixed(1), y: +fsize.y.toFixed(1), z: +fsize.z.toFixed(1) },
+    centerAfter: { x: +fcenter.x.toFixed(1), y: +fcenter.y.toFixed(1), z: +fcenter.z.toFixed(1) },
+    transparentMaterials: glassReport,
   });
 
   group.position.set(def.x, 0, def.z);

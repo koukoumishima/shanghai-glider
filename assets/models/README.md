@@ -14,9 +14,23 @@
 | 金茂大厦 | `jin_mao.glb` | 420.5 m |
 
 配置時の自動処理（`src/glbLoader.js`）:
-- 底面を `y=0` に接地、`targetHeight` へ等比スケール、水平中心を原点へ。
-- `rotDeg + yawOffset`（度）で回転。向きがズレる場合は `LANDMARK_DEFS` の `yawOffset` を調整。
+- `hideMaterials` 指定のマテリアルを持つメッシュを**除去**（巨大地面プレート等）。
+- **除去後の本体のみ**の `Box3` で X/Z 中心を原点へ、底面 `min.y` を 0 に接地。
+- `targetHeight` へ等比スケール、`rotDeg + yawOffset`（度）で回転。向きズレは `yawOffset` で調整。
+- ガラス/半透明補正（`doubleSide`/`glassMode`/`glassOpacity` 等）を適用。
 - 影・環境マップ反射（薄暮 PMREM）を自動適用。
+
+### `LANDMARK_DEFS` / `extras.json` で指定できるオプション
+- `hideMaterials`: 除去するマテリアル名の配列（メッシュ名ではなく**マテリアル名**で判定）。
+- `doubleSide`: `true` で対象(または全)マテリアルを両面描画に。
+- `glassMode`: `'keep'`(透明度維持・色/質感のみ) / `'opaque'`(不透明化) / `'smoked'`(スモーク半透明)。
+- `glassOpacity`: `'smoked'` 時の不透明度（既定 0.55）。
+- `glassColor` / `glassRoughness` / `glassMetalness` / `glassEnvIntensity`: ガラス補正値。
+- `targetMaterials`: ガラス補正/両面を適用するマテリアル名の配列（省略時は「元々半透明」のものが対象）。
+- `credit`: クレジット欄に出す作者/ライセンス表記。
+
+読み込み時、除去したメッシュ/マテリアル・正規化後の Box3 サイズ/中心・元から半透明だった
+マテリアル名とパラメータを `console.info` に出力（配置確認用）。
 
 ## 追加の外部建築（和平飯店・海関大楼など）
 

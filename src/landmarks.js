@@ -17,13 +17,31 @@ import { addBeacon } from './beacons.js';
 // targetHeight: .glb を実寸へ正規化する目標高さ(m)。yawOffset: .glb の向き微調整(度)。
 export const LANDMARK_DEFS = {
   pearl:         { x: -450.5, z: -766.6, excludeR: 65, rotDeg: 0,
-                   modelPath: 'assets/models/pearl.glb',          targetHeight: 468,   yawOffset: 0 },
+                   modelPath: 'assets/models/pearl.glb',          targetHeight: 468,   yawOffset: 0,
+                   credit: '"Oriental Pearl Shanghai" by Drosovila (CC BY-NC)' },
   shanghaiTower: { x: 119.1,  z: -63.9,  excludeR: 40, rotDeg: 130.6,
-                   modelPath: 'assets/models/shanghai_tower.glb', targetHeight: 632,   yawOffset: 0 },
+                   modelPath: 'assets/models/shanghai_tower.glb', targetHeight: 632,   yawOffset: 0,
+                   credit: '"Shanghai Tower" by NanoRay (CC BY)' },
   swfc:          { x: 289.0,  z: -176.9, excludeR: 38, rotDeg: 175.0,
-                   modelPath: 'assets/models/swfc.glb',           targetHeight: 487.4, yawOffset: 0 },
+                   modelPath: 'assets/models/swfc.glb',           targetHeight: 487.4, yawOffset: 0,
+                   // 247m×242m の地面板2枚(メッシュ名はタワーと重複するためマテリアル名で除外)
+                   hideMaterials: [
+                     'TextureMaterial_0',
+                     'RGBAMaterial_000000000_000000000_000000000_100000000',
+                   ],
+                   doubleSide: true, glassMode: 'smoked', glassOpacity: 0.5,
+                   credit: '"Shanghai World Financial Center" by Void.com (CC BY)' },
   jinMao:        { x: 132.5,  z: -251.7, excludeR: 45, rotDeg: -90.0,
-                   modelPath: 'assets/models/jin_mao.glb',        targetHeight: 420.5, yawOffset: 0 },
+                   modelPath: 'assets/models/jin_mao.glb',        targetHeight: 420.5, yawOffset: 0,
+                   // 254m×234m の板2枚＋1.5km×1.4km の超巨大板2枚
+                   hideMaterials: [
+                     'TextureMaterial_0',
+                     'TextureMaterial_1_0',
+                     'TextureMaterial_1_5',
+                     'TextureMaterial_1_1',
+                   ],
+                   doubleSide: true, glassMode: 'smoked', glassOpacity: 0.55,
+                   credit: '"Jin Mao Tower" by Void.com (CC BY)' },
 };
 
 export const SWFC_ROT_Y = -0.87; // 約 -50°（初期カメラから正面開口部が約 32° 斜めに見える角度）
