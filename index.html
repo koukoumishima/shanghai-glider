@@ -1,143 +1,1447 @@
 <!DOCTYPE html>
-<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>上海グライダー</title>
-<style>html,body{margin:0;height:100%;overflow:hidden;background:#f6c177;font-family:sans-serif}
-#hud{position:fixed;left:14px;top:12px;color:#fff;text-shadow:0 1px 8px rgba(0,0,0,.35);font-weight:700}
-#hud small{display:block;font-weight:400;opacity:.9}</style>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#1c2548;font-family:sans-serif}
+  #hud{position:fixed;left:14px;top:12px;color:#fff;text-shadow:0 1px 8px rgba(0,0,0,.55);font-weight:700;pointer-events:none;user-select:none}
+  #hud small{display:block;font-weight:400;opacity:.88;margin-top:2px;font-size:12px}
+  #credit{position:fixed;right:12px;bottom:10px;color:rgba(255,255,255,.72);font-size:11px;text-shadow:0 1px 4px rgba(0,0,0,.65);pointer-events:none;user-select:none}
+</style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}</script>
-</head><body>
+</head>
+<body>
 <div id="hud">上海グライダー<small>ドラッグで向きを変える</small></div>
+<div id="credit">© OpenStreetMap contributors</div>
 <script type="module">
 import * as THREE from 'three';
-const scene=new THREE.Scene();
-scene.background=new THREE.Color(0xf6c177);
-scene.fog=new THREE.Fog(0xf6c177,1600,4200);
-const camera=new THREE.PerspectiveCamera(62,innerWidth/innerHeight,0.1,5000);
-const renderer=new THREE.WebGLRenderer({antialias:true});
-renderer.setSize(innerWidth,innerHeight);renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+
+// 乱数（毎回ほぼ同じ美しい街並みになるよう固定シード）
+function mulberry32(seed){
+  let a = seed >>> 0;
+  return () => {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+const rand = mulberry32(20260401);
+
+// =========================================================
+// シーン・レンダラー・カメラ
+// =========================================================
+const scene = new THREE.Scene();
+const HORIZON_COLOR = 0xd89378;
+scene.background = new THREE.Color(0x283052);
+scene.fog = new THREE.Fog(HORIZON_COLOR, 1300, 3900);
+
+const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.5, 6500);
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.06;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
 document.body.appendChild(renderer.domElement);
-scene.add(new THREE.HemisphereLight(0xfff2df,0x355070,1.4));
-const sun=new THREE.DirectionalLight(0xffe0b3,2);sun.position.set(-400,500,200);scene.add(sun);
-// 黄浦江
-const riverPolys=await (await fetch('river.json')).json();
-for(const pts of riverPolys){
-  const shape=new THREE.Shape();
-  pts.forEach(([x,z],i)=>i?shape.lineTo(x,-z):shape.moveTo(x,-z));
-  const geo=new THREE.ShapeGeometry(shape);geo.rotateX(-Math.PI/2);
-  const mesh=new THREE.Mesh(geo,new THREE.MeshStandardMaterial({color:0x2f6f9f,roughness:.15,metalness:.25}));
-  mesh.position.y=-1;scene.add(mesh);
+
+// =========================================================
+// 夕暮れの空ドーム & PMREM環境反射マップ
+// =========================================================
+const sunDir = new THREE.Vector3(-0.78, 0.14, 0.58).normalize();
+{
+  const skyGeo = new THREE.SphereGeometry(4200, 36, 22);
+  const skyMat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+    uniforms: {
+      uTopColor: { value: new THREE.Color(0x182246) },
+      uMidColor: { value: new THREE.Color(0x524c78) },
+      uLowColor: { value: new THREE.Color(0xc57d79) },
+      uHorizonColor: { value: new THREE.Color(0xf0a675) },
+      uGroundColor: { value: new THREE.Color(0x262936) },
+      uSunDir: { value: sunDir }
+    },
+    vertexShader: `
+      varying vec3 vWorldDir;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldDir = normalize(position);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uTopColor;
+      uniform vec3 uMidColor;
+      uniform vec3 uLowColor;
+      uniform vec3 uHorizonColor;
+      uniform vec3 uGroundColor;
+      uniform vec3 uSunDir;
+      varying vec3 vWorldDir;
+      void main() {
+        vec3 d = normalize(vWorldDir);
+        float h = d.y;
+        vec3 col;
+        if (h >= 0.0) {
+          float t1 = smoothstep(0.0, 0.14, h);
+          float t2 = smoothstep(0.10, 0.42, h);
+          float t3 = smoothstep(0.32, 0.90, h);
+          col = mix(uHorizonColor, uLowColor, t1);
+          col = mix(col, uMidColor, t2);
+          col = mix(col, uTopColor, t3);
+        } else {
+          col = mix(uHorizonColor * 0.72, uGroundColor, smoothstep(0.0, -0.22, h));
+        }
+        float sunAmt = max(dot(d, uSunDir), 0.0);
+        col += vec3(1.0, 0.62, 0.34) * pow(sunAmt, 8.0) * 0.32;
+        col += vec3(1.0, 0.86, 0.68) * pow(sunAmt, 96.0) * 0.75;
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `
+  });
+  scene.add(new THREE.Mesh(skyGeo, skyMat));
 }
-const groundMat=new THREE.MeshStandardMaterial({color:0x9aa88f});
-{const g=new THREE.Mesh(new THREE.PlaneGeometry(4000,4000),groundMat);g.rotation.x=-Math.PI/2;g.position.set(0,-3,0);scene.add(g);}
-// 建物（外灘側は低く、陸家嘴側は高く）
-function windowTexture(base,lit){const c=document.createElement('canvas');c.width=64;c.height=128;const g=c.getContext('2d');g.fillStyle=base;g.fillRect(0,0,64,128);for(let y=6;y<122;y+=10)for(let x=5;x<58;x+=9){g.fillStyle=Math.random()>.55?lit:'rgba(30,45,70,.55)';g.fillRect(x,y,5,6);}const t=new THREE.CanvasTexture(c);return t;}
-const buildingMat=new THREE.MeshStandardMaterial({map:windowTexture('#d9c8ae','#ffe6a8'),roughness:.85});
-const glassMat=new THREE.MeshStandardMaterial({map:windowTexture('#5f93ad','#cfefff'),roughness:.3,metalness:.15});
-function box(x,z,w,d,h,mat){const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat||buildingMat);m.position.set(x,h/2,z);scene.add(m);return m;}
-const roads=[...(await (await fetch('roads0.json')).json()),...(await (await fetch('roads1.json')).json()),...(await (await fetch('roads2.json')).json())];
-const roadMat=new THREE.LineBasicMaterial({color:0x5a5a52});
-for(const pts of roads){
-  const geo=new THREE.BufferGeometry().setFromPoints(pts.map(([x,z])=>new THREE.Vector3(x,0.5,z)));
-  scene.add(new THREE.Line(geo,roadMat));
+
+// PMREM用・コード生成の夕暮れ環境マップ
+{
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = 256;
+  const g = c.getContext('2d');
+  const grad = g.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0.00, '#1a254b');
+  grad.addColorStop(0.28, '#4e4d79');
+  grad.addColorStop(0.45, '#c77f7b');
+  grad.addColorStop(0.51, '#f4b07c');
+  grad.addColorStop(0.56, '#7a5f66');
+  grad.addColorStop(0.70, '#2a303e');
+  grad.addColorStop(1.00, '#171a22');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 512, 256);
+  // 低い夕陽の反射ハイライト
+  const sg = g.createRadialGradient(130, 118, 4, 130, 118, 86);
+  sg.addColorStop(0.0, 'rgba(255,235,195,0.95)');
+  sg.addColorStop(0.25, 'rgba(255,175,115,0.55)');
+  sg.addColorStop(1.0, 'rgba(255,140,90,0.0)');
+  g.fillStyle = sg;
+  g.fillRect(0, 0, 512, 256);
+  // 対岸側の淡い都市反射ハイライト
+  const cg = g.createRadialGradient(360, 134, 6, 360, 134, 110);
+  cg.addColorStop(0.0, 'rgba(130,175,215,0.35)');
+  cg.addColorStop(1.0, 'rgba(90,120,165,0.0)');
+  g.fillStyle = cg;
+  g.fillRect(0, 0, 512, 256);
+  const envTex = new THREE.CanvasTexture(c);
+  envTex.mapping = THREE.EquirectangularReflectionMapping;
+  envTex.colorSpace = THREE.SRGBColorSpace;
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  pmrem.compileEquirectangularShader();
+  scene.environment = pmrem.fromEquirectangular(envTex).texture;
+  envTex.dispose();
+  pmrem.dispose();
 }
-const buildings=[...(await (await fetch('buildings0.json')).json()),...(await (await fetch('buildings1.json')).json())];
-for(const b of buildings){
-  const shape=new THREE.Shape();
-  b.p.forEach(([x,z],i)=>i?shape.lineTo(x,-z):shape.moveTo(x,-z));
-  const geo=new THREE.ExtrudeGeometry(shape,{depth:b.h,bevelEnabled:false});
-  geo.rotateX(-Math.PI/2);
-  const mesh=new THREE.Mesh(geo,b.h>90?glassMat:buildingMat);
+
+// =========================================================
+// ライティング
+// =========================================================
+scene.add(new THREE.HemisphereLight(0xf6c9b8, 0x25304a, 0.92));
+const sunLight = new THREE.DirectionalLight(0xffbe88, 1.9);
+sunLight.position.copy(sunDir).multiplyScalar(1400);
+scene.add(sunLight);
+const fillLight = new THREE.DirectionalLight(0x7089bd, 0.52);
+fillLight.position.set(700, 280, -560);
+scene.add(fillLight);
+
+// =========================================================
+// 地面（アスファルト〜ダークグレー系）
+// =========================================================
+function makeGroundTexture(){
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = '#2d3138';
+  g.fillRect(0, 0, 256, 256);
+  const gr = mulberry32(91);
+  for (let i = 0; i < 480; i++) {
+    const x = gr() * 256, y = gr() * 256, s = 2 + gr() * 14;
+    const v = 36 + Math.floor(gr() * 22);
+    g.fillStyle = `rgba(${v},${v + 2},${v + 6},0.22)`;
+    g.fillRect(x, y, s, s);
+  }
+  g.strokeStyle = 'rgba(78,84,96,0.22)';
+  g.lineWidth = 1;
+  for (let p = 0; p < 256; p += 32) {
+    g.beginPath(); g.moveTo(p, 0); g.lineTo(p, 256); g.stroke();
+    g.beginPath(); g.moveTo(0, p); g.lineTo(256, p); g.stroke();
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(60, 60);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+{
+  const gMat = new THREE.MeshStandardMaterial({
+    map: makeGroundTexture(),
+    roughness: 0.93,
+    metalness: 0.05,
+    envMapIntensity: 0.35
+  });
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(8000, 8000), gMat);
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.set(0, -3, 0);
+  scene.add(ground);
+}
+
+// =========================================================
+// 黄浦江（深い青緑〜ダークブルー＋さざ波反射）
+// =========================================================
+function makeWaterBumpTexture(){
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = '#808080';
+  g.fillRect(0, 0, 256, 256);
+  const wr = mulberry32(44);
+  for (let i = 0; i < 900; i++) {
+    const x = wr() * 256, y = wr() * 256;
+    const w = 10 + wr() * 34, h = 1.5 + wr() * 3;
+    const shade = 95 + Math.floor(wr() * 75);
+    g.fillStyle = `rgba(${shade},${shade},${shade},0.22)`;
+    g.fillRect(x, y, w, h);
+    if (x + w > 256) g.fillRect(x - 256, y, w, h);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(1 / 110, 1 / 110);
+  return t;
+}
+const waterBump = makeWaterBumpTexture();
+const waterMat = new THREE.MeshPhysicalMaterial({
+  color: 0x16394a,
+  roughness: 0.09,
+  metalness: 0.58,
+  clearcoat: 0.85,
+  clearcoatRoughness: 0.08,
+  bumpMap: waterBump,
+  bumpScale: 0.35,
+  envMapIntensity: 1.55
+});
+
+const riverPolys = await (await fetch('river.json')).json();
+for (const pts of riverPolys) {
+  const shape = new THREE.Shape();
+  pts.forEach(([x, z], i) => i ? shape.lineTo(x, -z) : shape.moveTo(x, -z));
+  const geo = new THREE.ShapeGeometry(shape);
+  geo.rotateX(-Math.PI / 2);
+  const mesh = new THREE.Mesh(geo, waterMat);
+  mesh.position.y = -1;
   scene.add(mesh);
 }
-// 東方明珠塔
-{
-  const pearl=new THREE.Group();
-  const mat=new THREE.MeshStandardMaterial({color:0xc94f7c,roughness:.35,metalness:.2});
-  const colMat=new THREE.MeshStandardMaterial({color:0xd8cfc0,roughness:.6});
-  for(let i=0;i<3;i++){
-    const a=i*Math.PI*2/3;
-    const leg=new THREE.Mesh(new THREE.CylinderGeometry(4,6,120,8),colMat);
-    leg.position.set(Math.cos(a)*22,60,Math.sin(a)*22);
-    leg.rotation.z=Math.cos(a)*.32;leg.rotation.x=-Math.sin(a)*.32;pearl.add(leg);
-    const col=new THREE.Mesh(new THREE.CylinderGeometry(4.5,4.5,150,8),colMat);
-    col.position.set(Math.cos(a)*10,190,Math.sin(a)*10);pearl.add(col);
-  }
-  const lower=new THREE.Mesh(new THREE.SphereGeometry(25,28,20),mat);lower.position.y=112;pearl.add(lower);
-  const upper=new THREE.Mesh(new THREE.SphereGeometry(22.5,28,20),mat);upper.position.y=263;pearl.add(upper);
-  const top=new THREE.Mesh(new THREE.SphereGeometry(7,18,12),mat);top.position.y=351;pearl.add(top);
-  const antenna=new THREE.Mesh(new THREE.CylinderGeometry(.8,2.5,117,8),colMat);antenna.position.y=409;pearl.add(antenna);
-  pearl.position.set(-214,0,-453);scene.add(pearl);
-}
-// 上海中心大厦（ねじれ）
-{
-  const pts=[];const seg=48,levels=42;
-  for(let j=0;j<=levels;j++){
-    const t=j/levels,y=t*632,scale=1-.45*t,rot=t*2.094;
-    for(let i=0;i<seg;i++){
-      const a=i/seg*Math.PI*2;
-      const r=42*scale*(1+.16*Math.cos(a*3));
-      pts.push(new THREE.Vector3(Math.cos(a+rot)*r,y,Math.sin(a+rot)*r));
+
+// 川の東西判定用ヘルパー（本流がある X ∈ [-1500, 1000] の水平交差から西岸・東岸を取得）
+const mainRiverPolys = riverPolys.filter(poly => {
+  let minX = Infinity, maxX = -Infinity;
+  for (const [x] of poly) { if (x < minX) minX = x; if (x > maxX) maxX = x; }
+  return maxX >= -1500 && minX <= 1000;
+});
+function getRiverEdgesAtZ(cz){
+  let minX = Infinity, maxX = -Infinity;
+  for (const poly of mainRiverPolys) {
+    const n = poly.length;
+    for (let i = 0; i < n; i++) {
+      const [x1, z1] = poly[i];
+      const [x2, z2] = poly[(i + 1) % n];
+      if ((z1 <= cz && cz < z2) || (z2 <= cz && cz < z1)) {
+        const ix = x1 + (cz - z1) * (x2 - x1) / (z2 - z1);
+        if (ix >= -1500 && ix <= 1000) {
+          if (ix < minX) minX = ix;
+          if (ix > maxX) maxX = ix;
+        }
+      }
     }
   }
-  const idx=[];
-  for(let j=0;j<levels;j++)for(let i=0;i<seg;i++){
-    const a=j*seg+i,b=j*seg+(i+1)%seg,c=a+seg,d=b+seg;idx.push(a,c,b,b,c,d);
-  }
-  const geo=new THREE.BufferGeometry().setFromPoints(pts);geo.setIndex(idx);geo.computeVertexNormals();
-  const tower=new THREE.Mesh(geo,new THREE.MeshStandardMaterial({color:0x8fc3d9,roughness:.18,metalness:.55,transparent:true,opacity:.92}));
-  tower.position.set(124,0,-60);scene.add(tower);
+  return minX < Infinity ? [minX, maxX] : null;
 }
-// 環球金融中心（台形の穴は省略し刃状に）
+
+// =========================================================
+// 道路
+// =========================================================
+const roads = [
+  ...(await (await fetch('roads0.json')).json()),
+  ...(await (await fetch('roads1.json')).json()),
+  ...(await (await fetch('roads2.json')).json())
+];
+const roadMat = new THREE.LineBasicMaterial({ color: 0x5c616a, transparent: true, opacity: 0.72 });
+for (const pts of roads) {
+  const geo = new THREE.BufferGeometry().setFromPoints(pts.map(([x, z]) => new THREE.Vector3(x, 0.5, z)));
+  scene.add(new THREE.Line(geo, roadMat));
+}
+
+// =========================================================
+// テクスチャ生成ユーティリティ（すべてコード生成）
+// =========================================================
+function makeBundFacadeMaterial(baseHex, trimHex, litChance, seed){
+  const W = 256, H = 256;
+  const colC = document.createElement('canvas'); colC.width = W; colC.height = H;
+  const emiC = document.createElement('canvas'); emiC.width = W; emiC.height = H;
+  const gc = colC.getContext('2d');
+  const ge = emiC.getContext('2d');
+  const r = mulberry32(seed);
+
+  gc.fillStyle = baseHex;
+  gc.fillRect(0, 0, W, H);
+  ge.fillStyle = '#000';
+  ge.fillRect(0, 0, W, H);
+
+  // 石材ブロックの微細な陰影
+  for (let i = 0; i < 240; i++) {
+    gc.fillStyle = r() > 0.5 ? 'rgba(255,250,240,0.06)' : 'rgba(30,24,20,0.06)';
+    gc.fillRect(r() * W, r() * H, 12 + r() * 28, 4 + r() * 10);
+  }
+
+  const rows = 4, cols = 6;
+  const rh = H / rows, cw = W / cols;
+  for (let row = 0; row < rows; row++) {
+    const ry = row * rh;
+    // クラシカルな横帯（コーニス・蛇腹）
+    gc.fillStyle = trimHex;
+    gc.fillRect(0, ry, W, 5);
+    gc.fillStyle = 'rgba(0,0,0,0.18)';
+    gc.fillRect(0, ry + 5, W, 2);
+    gc.fillStyle = 'rgba(255,248,236,0.16)';
+    gc.fillRect(0, ry + rh - 5, W, 3);
+
+    for (let col = 0; col < cols; col++) {
+      const cx = col * cw;
+      const wx = cx + cw * 0.24;
+      const wy = ry + rh * 0.20;
+      const ww = cw * 0.52;
+      const wh = rh * 0.58;
+      // 縦長の窓枠石
+      gc.fillStyle = trimHex;
+      gc.fillRect(wx - 2, wy - 2, ww + 4, wh + 4);
+
+      const lit = r() < litChance;
+      const warmColors = ['#ffcf82', '#ffb964', '#ffe3a8', '#ffd893'];
+      if (lit) {
+        const wc = warmColors[Math.floor(r() * warmColors.length)];
+        gc.fillStyle = wc;
+        ge.fillStyle = wc;
+        ge.fillRect(wx, wy, ww, wh);
+      } else {
+        const d = 26 + Math.floor(r() * 18);
+        gc.fillStyle = `rgb(${d},${d + 7},${d + 18})`;
+      }
+      gc.fillRect(wx, wy, ww, wh);
+      // 窓の十字格子（クラシック感）
+      gc.fillStyle = 'rgba(40,35,30,0.55)';
+      gc.fillRect(wx + ww * 0.5 - 1, wy, 2, wh);
+      gc.fillRect(wx, wy + wh * 0.48 - 1, ww, 2);
+      ge.fillStyle = '#000';
+      ge.fillRect(wx + ww * 0.5 - 1, wy, 2, wh);
+      ge.fillRect(wx, wy + wh * 0.48 - 1, ww, 2);
+    }
+    // 縦の付け柱（ピラスター）
+    for (let col = 0; col < cols; col++) {
+      gc.fillStyle = 'rgba(255,248,235,0.08)';
+      gc.fillRect(col * cw - 2, ry + 5, 4, rh - 5);
+    }
+  }
+
+  const map = new THREE.CanvasTexture(colC);
+  const emi = new THREE.CanvasTexture(emiC);
+  map.wrapS = map.wrapT = emi.wrapS = emi.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(1 / 20, 1 / 16);
+  emi.repeat.set(1 / 20, 1 / 16);
+  map.colorSpace = THREE.SRGBColorSpace;
+  emi.colorSpace = THREE.SRGBColorSpace;
+
+  return new THREE.MeshStandardMaterial({
+    map,
+    emissive: 0xffffff,
+    emissiveMap: emi,
+    emissiveIntensity: 0.72,
+    roughness: 0.80,
+    metalness: 0.06,
+    envMapIntensity: 0.55
+  });
+}
+
+function makeGlassCurtainMaterial(baseRGB, mullionHex, litChance, seed, tileW, tileH, opts = {}){
+  const W = 256, H = 256;
+  const colC = document.createElement('canvas'); colC.width = W; colC.height = H;
+  const emiC = document.createElement('canvas'); emiC.width = W; emiC.height = H;
+  const rghC = document.createElement('canvas'); rghC.width = W; rghC.height = H;
+  const gc = colC.getContext('2d');
+  const ge = emiC.getContext('2d');
+  const gr = rghC.getContext('2d');
+  const r = mulberry32(seed);
+
+  gc.fillStyle = `rgb(${baseRGB[0]},${baseRGB[1]},${baseRGB[2]})`;
+  gc.fillRect(0, 0, W, H);
+  ge.fillStyle = '#000';
+  ge.fillRect(0, 0, W, H);
+  gr.fillStyle = '#262626';
+  gr.fillRect(0, 0, W, H);
+
+  const rows = opts.rows || 8;
+  const cols = opts.cols || 8;
+  const rh = H / rows, cw = W / cols;
+
+  for (let row = 0; row < rows; row++) {
+    const ry = row * rh;
+    // 階ごとの微妙な色差
+    const floorShift = (r() - 0.5) * 16;
+    for (let col = 0; col < cols; col++) {
+      const cx = col * cw;
+      const cellShift = floorShift + (r() - 0.5) * 18;
+      const cr = Math.max(10, Math.min(255, Math.round(baseRGB[0] + cellShift)));
+      const cg = Math.max(10, Math.min(255, Math.round(baseRGB[1] + cellShift)));
+      const cb = Math.max(10, Math.min(255, Math.round(baseRGB[2] + cellShift + 4)));
+      gc.fillStyle = `rgb(${cr},${cg},${cb})`;
+      gc.fillRect(cx + 1, ry + 1, cw - 2, rh - 4);
+
+      if (r() < litChance) {
+        const warm = ['#ffd48f', '#ffc06e', '#ffe9be', '#ffcf86'];
+        const wc = warm[Math.floor(r() * warm.length)];
+        gc.fillStyle = wc;
+        gc.fillRect(cx + 2, ry + 2, cw - 4, rh - 8);
+        ge.fillStyle = wc;
+        ge.fillRect(cx + 2, ry + 2, cw - 4, rh - 8);
+      }
+      // ガラス面の粗さに微差
+      const rv = 22 + Math.floor(r() * 34);
+      gr.fillStyle = `rgb(${rv},${rv},${rv})`;
+      gr.fillRect(cx + 1, ry + 1, cw - 2, rh - 4);
+    }
+    // 横帯（スパンドレル）
+    gc.fillStyle = mullionHex;
+    gc.fillRect(0, ry + rh - 5, W, 5);
+    gr.fillStyle = '#909090';
+    gr.fillRect(0, ry + rh - 5, W, 5);
+  }
+  // 縦マリオン
+  gc.fillStyle = mullionHex;
+  gr.fillStyle = '#888888';
+  for (let col = 0; col < cols; col++) {
+    gc.fillRect(col * cw, 0, 2, H);
+    gr.fillRect(col * cw, 0, 2, H);
+  }
+
+  const map = new THREE.CanvasTexture(colC);
+  const emi = new THREE.CanvasTexture(emiC);
+  const rgh = new THREE.CanvasTexture(rghC);
+  [map, emi, rgh].forEach(t => {
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(1 / tileW, 1 / tileH);
+  });
+  map.colorSpace = THREE.SRGBColorSpace;
+  emi.colorSpace = THREE.SRGBColorSpace;
+
+  return new THREE.MeshStandardMaterial({
+    map,
+    emissive: 0xffffff,
+    emissiveMap: emi,
+    emissiveIntensity: opts.emissiveIntensity ?? 0.68,
+    roughness: opts.roughness ?? 1.0,
+    roughnessMap: rgh,
+    metalness: opts.metalness ?? 0.68,
+    envMapIntensity: opts.envMapIntensity ?? 1.55,
+    transparent: !!opts.transparent,
+    opacity: opts.opacity ?? 1.0,
+    depthWrite: opts.depthWrite ?? true
+  });
+}
+
+function makeModernMidLowMaterial(baseHex, bandHex, litChance, seed){
+  const W = 256, H = 256;
+  const colC = document.createElement('canvas'); colC.width = W; colC.height = H;
+  const emiC = document.createElement('canvas'); emiC.width = W; emiC.height = H;
+  const gc = colC.getContext('2d');
+  const ge = emiC.getContext('2d');
+  const r = mulberry32(seed);
+
+  gc.fillStyle = baseHex;
+  gc.fillRect(0, 0, W, H);
+  ge.fillStyle = '#000';
+  ge.fillRect(0, 0, W, H);
+
+  const rows = 6, cols = 6;
+  const rh = H / rows, cw = W / cols;
+  for (let row = 0; row < rows; row++) {
+    const ry = row * rh;
+    gc.fillStyle = bandHex;
+    gc.fillRect(0, ry, W, 3);
+    for (let col = 0; col < cols; col++) {
+      const cx = col * cw;
+      const wx = cx + cw * 0.14;
+      const wy = ry + rh * 0.28;
+      const ww = cw * 0.72;
+      const wh = rh * 0.48;
+      if (r() < litChance) {
+        const wc = r() > 0.45 ? '#ffd48c' : '#ffe8bd';
+        gc.fillStyle = wc;
+        ge.fillStyle = wc;
+        ge.fillRect(wx, wy, ww, wh);
+      } else {
+        const v = 36 + Math.floor(r() * 20);
+        gc.fillStyle = `rgb(${v},${v + 12},${v + 24})`;
+      }
+      gc.fillRect(wx, wy, ww, wh);
+    }
+  }
+
+  const map = new THREE.CanvasTexture(colC);
+  const emi = new THREE.CanvasTexture(emiC);
+  [map, emi].forEach(t => {
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(1 / 20, 1 / 20);
+    t.colorSpace = THREE.SRGBColorSpace;
+  });
+
+  return new THREE.MeshStandardMaterial({
+    map,
+    emissive: 0xffffff,
+    emissiveMap: emi,
+    emissiveIntensity: 0.65,
+    roughness: 0.62,
+    metalness: 0.18,
+    envMapIntensity: 0.7
+  });
+}
+
+function makeRoofMaterial(hex, seed){
+  const c = document.createElement('canvas'); c.width = 128; c.height = 128;
+  const g = c.getContext('2d');
+  const r = mulberry32(seed);
+  g.fillStyle = hex;
+  g.fillRect(0, 0, 128, 128);
+  for (let i = 0; i < 160; i++) {
+    g.fillStyle = r() > 0.5 ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.08)';
+    g.fillRect(r() * 128, r() * 128, 4 + r() * 18, 4 + r() * 18);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(1 / 24, 1 / 24);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.MeshStandardMaterial({ map: t, roughness: 0.90, metalness: 0.08, envMapIntensity: 0.45 });
+}
+
+// 共有マテリアル群（ドローコールとメモリを節約）
+const bundRoofMat = makeRoofMaterial('#5e5a54', 301);
+const ljzRoofMat = makeRoofMaterial('#4b515a', 302);
+const bundWallMats = [
+  makeBundFacadeMaterial('#cfc0a5', '#ded3bc', 0.25, 101), // クリーム
+  makeBundFacadeMaterial('#bfa98d', '#d3c2aa', 0.23, 102), // ベージュ
+  makeBundFacadeMaterial('#9c9b96', '#b8b6b0', 0.24, 103), // クラシックグレー
+  makeBundFacadeMaterial('#a47d6b', '#bfa091', 0.22, 104), // 淡いレンガ茶
+];
+const ljzHighWallMats = [
+  makeGlassCurtainMaterial([68, 108, 144], '#2c4156', 0.27, 201, 22, 28), // ブルー
+  makeGlassCurtainMaterial([120, 142, 162], '#4b5a69', 0.25, 202, 24, 30), // シルバー
+  makeGlassCurtainMaterial([46, 70, 100], '#1f2d40', 0.28, 203, 22, 28), // ダークブルー
+  makeGlassCurtainMaterial([116, 100, 90], '#473e38', 0.24, 204, 22, 28), // ブロンズ
+];
+const ljzMidLowWallMats = [
+  makeModernMidLowMaterial('#b8bcc2', '#8f96a0', 0.22, 211), // オフホワイト
+  makeModernMidLowMaterial('#969ca4', '#717882', 0.21, 212), // ライトグレー
+  makeModernMidLowMaterial('#7c848f', '#5b626c', 0.23, 213), // スレートグレー
+];
+
+// 外壁の実寸・正立・歪みゼロのカスタムUVジェネレータ（1 UV = 1m）
+const metricUVGenerator = {
+  generateTopUV(geometry, vertices, indexA, indexB, indexC) {
+    const ax = vertices[indexA * 3], ay = vertices[indexA * 3 + 1];
+    const bx = vertices[indexB * 3], by = vertices[indexB * 3 + 1];
+    const cx = vertices[indexC * 3], cy = vertices[indexC * 3 + 1];
+    return [new THREE.Vector2(ax, ay), new THREE.Vector2(bx, by), new THREE.Vector2(cx, cy)];
+  },
+  generateSideWallUV(geometry, vertices, indexA, indexB, indexC, indexD) {
+    const ax = vertices[indexA * 3], ay = vertices[indexA * 3 + 1], az = vertices[indexA * 3 + 2];
+    const bx = vertices[indexB * 3], by = vertices[indexB * 3 + 1], bz = vertices[indexB * 3 + 2];
+    const cz = vertices[indexC * 3 + 2], dz = vertices[indexD * 3 + 2];
+    const len = Math.hypot(bx - ax, by - ay);
+    return [
+      new THREE.Vector2(0, az),
+      new THREE.Vector2(len, bz),
+      new THREE.Vector2(len, cz),
+      new THREE.Vector2(0, dz)
+    ];
+  }
+};
+
+// =========================================================
+// 4大ランドマーク定義 & 重複OSMビルの除外ルール
+// =========================================================
+const LANDMARKS = [
+  { name: 'pearl', x: -214, z: -453, excludeRadius: 50 },
+  { name: 'shanghaiTower', x: 124, z: -60, excludeRadius: 52 },
+  { name: 'swfc', x: 284, z: -177, excludeRadius: 42 },
+  { name: 'jinMao', x: 132, z: -251, excludeRadius: 45 },
+];
+
+function pointInPoly(x, z, poly){
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, zi] = poly[i], [xj, zj] = poly[j];
+    if (((zi > z) !== (zj > z)) && (x < (xj - xi) * (z - zi) / ((zj - zi) || 1e-12) + xi)) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+function polyStats(poly){
+  let sx = 0, sz = 0, area2 = 0;
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  let bestLen = 0, bestAng = 0;
+  const n = poly.length;
+  for (let i = 0; i < n; i++) {
+    const [x, z] = poly[i];
+    const [nx, nz] = poly[(i + 1) % n];
+    sx += x; sz += z;
+    area2 += x * nz - nx * z;
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+    const len = Math.hypot(nx - x, nz - z);
+    if (len > bestLen) { bestLen = len; bestAng = Math.atan2(nz - z, nx - x); }
+  }
+  return {
+    cx: sx / n, cz: sz / n,
+    area: Math.abs(area2) * 0.5,
+    spanX: maxX - minX, spanZ: maxZ - minZ,
+    angle: bestAng, longestEdge: bestLen
+  };
+}
+function shouldExcludeBuilding(poly, cx, cz){
+  for (const lm of LANDMARKS) {
+    if (pointInPoly(lm.x, lm.z, poly)) return lm.name;
+    if (Math.hypot(cx - lm.x, cz - lm.z) < lm.excludeRadius) return lm.name;
+  }
+  return null;
+}
+
+// 点滅する航空障害灯の配列
+const beaconMeshes = [];
+const beaconMatBase = new THREE.MeshBasicMaterial({ color: 0xff2b2b });
+const beaconGeo = new THREE.SphereGeometry(2.1, 8, 8);
+function addBeacon(parent, x, y, z, scale = 1, phase = 0){
+  const m = new THREE.Mesh(beaconGeo, beaconMatBase.clone());
+  m.position.set(x, y, z);
+  m.scale.setScalar(scale);
+  m.userData.phase = phase;
+  parent.add(m);
+  beaconMeshes.push(m);
+}
+
+// =========================================================
+// 一般ビル描画（外灘・陸家嘴ルール＋屋上ディテール）
+// =========================================================
+const buildings = [
+  ...(await (await fetch('buildings0.json')).json()),
+  ...(await (await fetch('buildings1.json')).json())
+];
+
+// 屋上ディテールを InstancedMesh 用にためる
+const parapetTransforms = [];
+const hvacTransforms = [];
+const hvacColors = [];
+const bundCopperCandidates = [];
+let excludedCount = 0;
+
+function pushParapetEdges(poly, h, thickness, pHeight, minLen = 8){
+  const n = poly.length;
+  for (let i = 0; i < n; i++) {
+    const [x1, z1] = poly[i];
+    const [x2, z2] = poly[(i + 1) % n];
+    const dx = x2 - x1, dz = z2 - z1;
+    const len = Math.hypot(dx, dz);
+    if (len < minLen) continue;
+    parapetTransforms.push({
+      x: (x1 + x2) * 0.5,
+      y: h + pHeight * 0.5,
+      z: (z1 + z2) * 0.5,
+      sx: len + thickness * 0.4,
+      sy: pHeight,
+      sz: thickness,
+      ry: -Math.atan2(dz, dx)
+    });
+  }
+}
+
+for (let idx = 0; idx < buildings.length; idx++) {
+  const b = buildings[idx];
+  const st = polyStats(b.p);
+  if (shouldExcludeBuilding(b.p, st.cx, st.cz)) {
+    excludedCount++;
+    continue;
+  }
+
+  const edges = getRiverEdgesAtZ(st.cz);
+  const isBund = !!(edges && st.cx < edges[0]);
+  const distFromWestBank = isBund ? (edges[0] - st.cx) : Infinity;
+
+  let wallMat, roofMat;
+  if (isBund) {
+    roofMat = bundRoofMat;
+    wallMat = bundWallMats[Math.floor(rand() * bundWallMats.length)];
+  } else if (b.h >= 75) {
+    roofMat = ljzRoofMat;
+    wallMat = ljzHighWallMats[Math.floor(rand() * ljzHighWallMats.length)];
+  } else {
+    roofMat = ljzRoofMat;
+    wallMat = ljzMidLowWallMats[Math.floor(rand() * ljzMidLowWallMats.length)];
+  }
+
+  const shape = new THREE.Shape();
+  b.p.forEach(([x, z], i) => i ? shape.lineTo(x, -z) : shape.moveTo(x, -z));
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: b.h,
+    bevelEnabled: false,
+    UVGenerator: metricUVGenerator
+  });
+  geo.rotateX(-Math.PI / 2);
+  scene.add(new THREE.Mesh(geo, [roofMat, wallMat]));
+
+  // 屋上ディテール
+  if (isBund) {
+    // 縁取り（パラペット）
+    if (st.area > 180) {
+      pushParapetEdges(b.p, b.h, 1.3, 1.8, 7);
+    }
+    // 小さな塔屋・屋上構造物
+    if (st.area > 420 && rand() < 0.65) {
+      hvacTransforms.push({
+        x: st.cx + (rand() - 0.5) * 4,
+        y: b.h + 2.2,
+        z: st.cz + (rand() - 0.5) * 4,
+        sx: Math.min(12, Math.sqrt(st.area) * 0.24),
+        sy: 3.4 + rand() * 3.0,
+        sz: Math.min(10, Math.sqrt(st.area) * 0.20),
+        ry: -st.angle
+      });
+      hvacColors.push(0x9a9184);
+    }
+    // 外灘川沿いの歴史アクセント候補（緑青ピラミッド屋根・時計塔風）
+    if (distFromWestBank < 260 && b.h >= 16 && b.h <= 52 && st.area >= 320 && st.area <= 4200 && st.spanX >= 16 && st.spanZ >= 16) {
+      bundCopperCandidates.push({ ...st, h: b.h });
+    }
+  } else if (b.h >= 75) {
+    // 陸家嘴高層：屋上の縁取り＋機械室＋赤い航空障害灯
+    pushParapetEdges(b.p, b.h, 1.8, 3.2, 8);
+    const coreW = Math.min(16, Math.sqrt(st.area) * 0.28);
+    hvacTransforms.push({
+      x: st.cx, y: b.h + 3.0, z: st.cz,
+      sx: coreW, sy: 5.5 + rand() * 4.5, sz: coreW * 0.85,
+      ry: -st.angle
+    });
+    hvacColors.push(0x69707a);
+    addBeacon(scene, st.cx, b.h + 9.5, st.cz, 0.95, idx * 0.7);
+  } else if (st.area > 180) {
+    // 陸家嘴中低層：空調設備風の箱を1〜3個載せる
+    const count = st.area > 1100 ? 3 : st.area > 500 ? 2 : 1;
+    const baseScale = Math.sqrt(st.area);
+    for (let k = 0; k < count; k++) {
+      const off = (k - (count - 1) * 0.5) * Math.min(10, baseScale * 0.22);
+      const cosA = Math.cos(st.angle), sinA = Math.sin(st.angle);
+      hvacTransforms.push({
+        x: st.cx + cosA * off + (rand() - 0.5) * 2.5,
+        y: b.h + 1.4,
+        z: st.cz + sinA * off + (rand() - 0.5) * 2.5,
+        sx: 3.2 + rand() * 4.8,
+        sy: 2.2 + rand() * 2.6,
+        sz: 3.0 + rand() * 4.2,
+        ry: -st.angle
+      });
+      hvacColors.push(rand() > 0.5 ? 0x868d96 : 0x626972);
+    }
+  }
+}
+
+// InstancedMesh 構築（パラペット）
+if (parapetTransforms.length > 0) {
+  const geo = new THREE.BoxGeometry(1, 1, 1);
+  const mat = new THREE.MeshStandardMaterial({ color: 0x767470, roughness: 0.82, metalness: 0.14 });
+  const inst = new THREE.InstancedMesh(geo, mat, parapetTransforms.length);
+  const dummy = new THREE.Object3D();
+  parapetTransforms.forEach((p, i) => {
+    dummy.position.set(p.x, p.y, p.z);
+    dummy.rotation.set(0, p.ry, 0);
+    dummy.scale.set(p.sx, p.sy, p.sz);
+    dummy.updateMatrix();
+    inst.setMatrixAt(i, dummy.matrix);
+  });
+  inst.instanceMatrix.needsUpdate = true;
+  scene.add(inst);
+}
+
+// InstancedMesh 構築（屋上設備・塔屋）
+if (hvacTransforms.length > 0) {
+  const geo = new THREE.BoxGeometry(1, 1, 1);
+  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72, metalness: 0.22 });
+  const inst = new THREE.InstancedMesh(geo, mat, hvacTransforms.length);
+  const dummy = new THREE.Object3D();
+  const col = new THREE.Color();
+  hvacTransforms.forEach((p, i) => {
+    dummy.position.set(p.x, p.y, p.z);
+    dummy.rotation.set(0, p.ry, 0);
+    dummy.scale.set(p.sx, p.sy, p.sz);
+    dummy.updateMatrix();
+    inst.setMatrixAt(i, dummy.matrix);
+    col.setHex(hvacColors[i]);
+    inst.setColorAt(i, col);
+  });
+  inst.instanceMatrix.needsUpdate = true;
+  if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+  scene.add(inst);
+}
+
+// 外灘川沿いの緑青ピラミッド屋根・時計塔風アクセント（数棟だけ厳選）
 {
-  const shape=new THREE.Shape();
-  shape.moveTo(-34,0);shape.lineTo(34,0);shape.lineTo(10,492);shape.lineTo(-10,492);shape.closePath();
-  const hole=new THREE.Path();
-  hole.moveTo(-13,405);hole.lineTo(13,405);hole.lineTo(8,470);hole.lineTo(-8,470);hole.closePath();
+  const copperMat = new THREE.MeshStandardMaterial({
+    color: 0x4b8f7b,
+    roughness: 0.42,
+    metalness: 0.38,
+    envMapIntensity: 0.9
+  });
+  const stoneAccentMat = new THREE.MeshStandardMaterial({
+    color: 0xd0c2a9,
+    roughness: 0.78,
+    metalness: 0.08
+  });
+  const clockFaceMat = new THREE.MeshStandardMaterial({
+    color: 0xf4dfb4,
+    emissive: 0xffd17c,
+    emissiveIntensity: 0.55,
+    roughness: 0.5
+  });
+
+  // 川沿いを Z 方向に並べて、離れた位置からバランスよく6棟選出
+  bundCopperCandidates.sort((a, b) => a.cz - b.cz);
+  const chosen = [];
+  for (const c of bundCopperCandidates) {
+    if (chosen.every(o => Math.hypot(o.cx - c.cx, o.cz - c.cz) > 165)) {
+      chosen.push(c);
+      if (chosen.length >= 6) break;
+    }
+  }
+  chosen.forEach((b, i) => {
+    const g = new THREE.Group();
+    g.position.set(b.cx, b.h, b.cz);
+    g.rotation.y = -b.angle;
+    const baseR = Math.min(11, Math.sqrt(b.area) * 0.24);
+    if (i === 1 || i === 4) {
+      // 時計塔風（無地文字盤・ロゴなし）
+      const towerH = 18;
+      const shaft = new THREE.Mesh(new THREE.BoxGeometry(baseR * 1.15, towerH, baseR * 1.15), stoneAccentMat);
+      shaft.position.y = towerH * 0.5;
+      g.add(shaft);
+      const faceGeo = new THREE.CircleGeometry(baseR * 0.34, 16);
+      const fd = baseR * 0.59;
+      [[0, 0, fd, 0], [0, 0, -fd, Math.PI], [fd, 0, 0, Math.PI / 2], [-fd, 0, 0, -Math.PI / 2]].forEach(([x, y, z, ry]) => {
+        const f = new THREE.Mesh(faceGeo, clockFaceMat);
+        f.position.set(x, towerH - 5.2, z);
+        f.rotation.y = ry;
+        g.add(f);
+      });
+      const cap = new THREE.Mesh(new THREE.ConeGeometry(baseR * 0.92, 13, 4), copperMat);
+      cap.position.y = towerH + 6.5;
+      cap.rotation.y = Math.PI / 4;
+      g.add(cap);
+    } else {
+      // 緑青ピラミッド風屋根
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(baseR * 1.55, 3.2, baseR * 1.55), stoneAccentMat);
+      plinth.position.y = 1.6;
+      g.add(plinth);
+      const pyr = new THREE.Mesh(new THREE.ConeGeometry(baseR * 1.25, 16, 4), copperMat);
+      pyr.position.y = 3.2 + 8;
+      pyr.rotation.y = Math.PI / 4;
+      g.add(pyr);
+      const finial = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.7, 5.5, 6), copperMat);
+      finial.position.y = 3.2 + 16 + 2.5;
+      g.add(finial);
+    }
+    scene.add(g);
+  });
+}
+
+// =========================================================
+// 1. 東方明珠塔（-214, 0, -453）
+// =========================================================
+function makePearlSphereTexture(){
+  const c = document.createElement('canvas'); c.width = 256; c.height = 128;
+  const g = c.getContext('2d');
+  g.fillStyle = '#cf437d';
+  g.fillRect(0, 0, 256, 128);
+  const pr = mulberry32(701);
+  // 細かい三角・パネル格子模様
+  for (let y = 0; y < 128; y += 8) {
+    for (let x = 0; x < 256; x += 8) {
+      const shade = (pr() - 0.5) * 32;
+      g.fillStyle = `rgb(${Math.round(210 + shade)},${Math.round(68 + shade * 0.5)},${Math.round(126 + shade * 0.7)})`;
+      g.fillRect(x, y, 7, 7);
+    }
+  }
+  g.strokeStyle = 'rgba(255,215,232,0.32)';
+  g.lineWidth = 1;
+  for (let y = 0; y <= 128; y += 16) {
+    g.beginPath(); g.moveTo(0, y); g.lineTo(256, y); g.stroke();
+  }
+  // 赤道付近の展望窓スリット
+  g.fillStyle = '#381a2c';
+  g.fillRect(0, 56, 256, 16);
+  for (let x = 2; x < 256; x += 8) {
+    g.fillStyle = pr() < 0.72 ? '#ffdf9e' : '#ff9cc6';
+    g.fillRect(x, 60, 5, 8);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+function addStrut(parent, p1, p2, rTop, rBot, mat){
+  const v1 = new THREE.Vector3(...p1);
+  const v2 = new THREE.Vector3(...p2);
+  const diff = new THREE.Vector3().subVectors(v2, v1);
+  const len = diff.length();
+  const mesh = new THREE.Mesh(new THREE.CylinderGeometry(rTop, rBot, len, 10), mat);
+  mesh.position.addVectors(v1, v2).multiplyScalar(0.5);
+  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), diff.normalize());
+  parent.add(mesh);
+  return mesh;
+}
+{
+  const pearl = new THREE.Group();
+  const sphereMat = new THREE.MeshPhysicalMaterial({
+    map: makePearlSphereTexture(),
+    roughness: 0.16,
+    metalness: 0.56,
+    clearcoat: 0.9,
+    clearcoatRoughness: 0.12,
+    emissive: 0x4b0d2c,
+    emissiveIntensity: 0.38,
+    envMapIntensity: 1.55
+  });
+  const colMat = new THREE.MeshStandardMaterial({
+    color: 0xd6cfc8,
+    roughness: 0.42,
+    metalness: 0.32,
+    envMapIntensity: 0.9
+  });
+  const ringMat = new THREE.MeshStandardMaterial({
+    color: 0xe6e0ea,
+    roughness: 0.25,
+    metalness: 0.65,
+    envMapIntensity: 1.25
+  });
+
+  // 円形基壇
+  const baseRing = new THREE.Mesh(new THREE.CylinderGeometry(39, 44, 14, 32), colMat);
+  baseRing.position.y = 7;
+  pearl.add(baseRing);
+
+  // 3本脚（地面半径 34m → 下球底側 11.5m）＋斜め補助支柱
+  const legAnchors = [];
+  for (let i = 0; i < 3; i++) {
+    const a = i * Math.PI * 2 / 3;
+    const bPt = [Math.cos(a) * 34, 10, Math.sin(a) * 34];
+    const tPt = [Math.cos(a) * 11.5, 112, Math.sin(a) * 11.5];
+    legAnchors.push({ bPt, tPt, a });
+    addStrut(pearl, bPt, tPt, 4.9, 6.8, colMat);
+
+    // 上球へつなぐ太い3本の垂直主柱
+    const u1 = [Math.cos(a) * 11.5, 118, Math.sin(a) * 11.5];
+    const u2 = [Math.cos(a) * 11.5, 260, Math.sin(a) * 11.5];
+    addStrut(pearl, u1, u2, 4.8, 4.8, colMat);
+
+    // 斜めの補強脚（各脚の付け根付近から中央付近へ）
+    const midNext = (i + 1) % 3;
+    const na = midNext * Math.PI * 2 / 3;
+    const pLow = [Math.cos(a) * 28, 36, Math.sin(a) * 28];
+    const pMid = [Math.cos(na) * 21, 68, Math.sin(na) * 21];
+    addStrut(pearl, pLow, pMid, 2.0, 2.3, ringMat);
+    addStrut(pearl, [Math.cos(a) * 21, 68, Math.sin(a) * 21], [Math.cos(na) * 14, 96, Math.sin(na) * 14], 1.8, 2.0, ringMat);
+  }
+
+  // 3本柱の間の水平リング＆斜めトラス＋5つの装飾小珠
+  [152, 186, 222].forEach((y, ri) => {
+    const tor = new THREE.Mesh(new THREE.TorusGeometry(12.2, 1.5, 10, 24), ringMat);
+    tor.rotation.x = Math.PI / 2;
+    tor.position.y = y;
+    pearl.add(tor);
+    if (ri < 2) {
+      for (let i = 0; i < 3; i++) {
+        const a1 = i * Math.PI * 2 / 3;
+        const a2 = ((i + 1) % 3) * Math.PI * 2 / 3;
+        addStrut(pearl, [Math.cos(a1) * 11.5, y, Math.sin(a1) * 11.5], [Math.cos(a2) * 11.5, y + 34, Math.sin(a2) * 11.5], 1.2, 1.2, ringMat);
+      }
+    }
+  });
+  // 中間の小珠（ピンク系）
+  const miniGeo = new THREE.SphereGeometry(5.6, 16, 12);
+  [162, 198, 232].forEach((y, i) => {
+    const a = i * Math.PI * 2 / 3 + 0.5;
+    const ms = new THREE.Mesh(miniGeo, sphereMat);
+    ms.position.set(Math.cos(a) * 15, y, Math.sin(a) * 15);
+    pearl.add(ms);
+  });
+
+  // 下球・上球・赤道リング
+  const lower = new THREE.Mesh(new THREE.SphereGeometry(26, 36, 24), sphereMat);
+  lower.position.y = 112;
+  pearl.add(lower);
+  const lowerRing = new THREE.Mesh(new THREE.TorusGeometry(26.6, 1.35, 12, 40), ringMat);
+  lowerRing.rotation.x = Math.PI / 2;
+  lowerRing.position.y = 112;
+  pearl.add(lowerRing);
+
+  const upper = new THREE.Mesh(new THREE.SphereGeometry(22.5, 36, 24), sphereMat);
+  upper.position.y = 263;
+  pearl.add(upper);
+  const upperRing = new THREE.Mesh(new THREE.TorusGeometry(23.1, 1.25, 12, 40), ringMat);
+  upperRing.rotation.x = Math.PI / 2;
+  upperRing.position.y = 263;
+  pearl.add(upperRing);
+
+  // 上球〜太空艙（頂球）の柱＋段階的アンテナ
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(5.2, 7.6, 68, 16), colMat);
+  neck.position.y = 315;
+  pearl.add(neck);
+  const topBall = new THREE.Mesh(new THREE.SphereGeometry(8.6, 24, 16), sphereMat);
+  topBall.position.y = 351;
+  pearl.add(topBall);
+  const ant1 = new THREE.Mesh(new THREE.CylinderGeometry(3.0, 4.4, 42, 12), colMat);
+  ant1.position.y = 378;
+  pearl.add(ant1);
+  const ant2 = new THREE.Mesh(new THREE.CylinderGeometry(1.7, 2.7, 38, 12), ringMat);
+  ant2.position.y = 416;
+  pearl.add(ant2);
+  const ant3 = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 1.4, 34, 10), ringMat);
+  ant3.position.y = 451;
+  pearl.add(ant3);
+  [372, 398, 426, 444].forEach((y, idx) => {
+    const disc = new THREE.Mesh(new THREE.CylinderGeometry(5.2 - idx * 0.9, 5.2 - idx * 0.9, 1.3, 18), ringMat);
+    disc.position.y = y;
+    pearl.add(disc);
+  });
+  addBeacon(pearl, 0, 469, 0, 1.15, 0.2);
+
+  pearl.position.set(-214, 0, -453);
+  scene.add(pearl);
+}
+
+// =========================================================
+// 2. 上海中心大厦（124, 0, -60）二重皮膜構造
+// =========================================================
+{
+  const stGroup = new THREE.Group();
+  const H = 632;
+
+  // 内側の円筒ガラスコア
+  const coreMat = makeGlassCurtainMaterial([58, 92, 124], '#2c4157', 0.34, 511, 20, 26, {
+    metalness: 0.55,
+    envMapIntensity: 1.0,
+    emissiveIntensity: 0.85
+  });
+  const coreGeo = new THREE.CylinderGeometry(14.5, 27.5, H - 30, 32, 1);
+  const coreMesh = new THREE.Mesh(coreGeo, coreMat);
+  coreMesh.position.y = (H - 30) * 0.5;
+  coreMesh.renderOrder = 1;
+  stGroup.add(coreMesh);
+
+  // スカイガーデン風の横帯（9ゾーン＋設備階）
+  const gardenBandMat = new THREE.MeshStandardMaterial({
+    color: 0xd9e4ee,
+    emissive: 0xffe0b0,
+    emissiveIntensity: 0.24,
+    roughness: 0.35,
+    metalness: 0.45
+  });
+  const mechBandMat = new THREE.MeshStandardMaterial({
+    color: 0x35485b,
+    roughness: 0.45,
+    metalness: 0.55
+  });
+  for (let z = 1; z <= 8; z++) {
+    const t = z / 9;
+    const y = t * (H - 34);
+    const rr = 27.5 * (1 - t) + 14.5 * t + 1.4;
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(rr, rr, 6.5, 32), mechBandMat);
+    band.position.y = y;
+    band.renderOrder = 1;
+    stGroup.add(band);
+    const lightRing = new THREE.Mesh(new THREE.CylinderGeometry(rr + 0.5, rr + 0.5, 2.2, 32), gardenBandMat);
+    lightRing.position.y = y + 4.4;
+    lightRing.renderOrder = 1;
+    stGroup.add(lightRing);
+  }
+
+  // 外側のねじれ角丸三角形ガラス外殻（二重皮膜・半透明＋空反射）
+  const pts = [];
+  const uvs = [];
+  const seg = 72;
+  const levels = 52;
+  for (let j = 0; j <= levels; j++) {
+    const t = j / levels;
+    const scale = 1 - 0.52 * Math.pow(t, 0.94); // 強めの先細り
+    const rot = t * 2.18; // 約 125° ねじれ
+    for (let i = 0; i <= seg; i++) {
+      const a = (i / seg) * Math.PI * 2;
+      // 丸みのある三角形（Reuleaux風）＋わずかなV字の切れ込み
+      const tri = 1 + 0.16 * Math.cos(a * 3);
+      const notch = 1 - 0.035 * Math.exp(-Math.pow(((a + Math.PI) % (Math.PI * 2)) - Math.PI, 2) / 0.015);
+      const r = 45 * scale * tri * notch;
+      // 頂上は本物のように斜めにカット（王冠状）
+      const crownMax = H - 28 * t * (0.5 - 0.5 * Math.cos(a));
+      const y = t * crownMax;
+      pts.push(Math.cos(a + rot) * r, y, Math.sin(a + rot) * r);
+      uvs.push(i / seg, t);
+    }
+  }
+  const idx = [];
+  const stride = seg + 1;
+  for (let j = 0; j < levels; j++) {
+    for (let i = 0; i < seg; i++) {
+      const a = j * stride + i;
+      const b = a + 1;
+      const c = a + stride;
+      const d = c + 1;
+      idx.push(a, c, b, b, c, d);
+    }
+  }
+  const shellGeo = new THREE.BufferGeometry();
+  shellGeo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+  shellGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  shellGeo.setIndex(idx);
+  shellGeo.computeVertexNormals();
+
+  const shellTex = makeGlassCurtainMaterial([142, 190, 218], '#89aec6', 0.14, 512, 1 / 4, 1 / 9, {
+    rows: 12,
+    cols: 12,
+    metalness: 0.72,
+    envMapIntensity: 1.9,
+    emissiveIntensity: 0.28,
+    transparent: true,
+    opacity: 0.60,
+    depthWrite: false
+  });
+  shellTex.side = THREE.DoubleSide;
+  const shellMesh = new THREE.Mesh(shellGeo, shellTex);
+  shellMesh.renderOrder = 3;
+  stGroup.add(shellMesh);
+
+  // 外殻の水平フレームリング（スカイガーデンの境界を引き締める）
+  const ribMat = new THREE.LineBasicMaterial({ color: 0xc2dced, transparent: true, opacity: 0.42 });
+  for (let z = 1; z <= 9; z++) {
+    const t = z / 9;
+    const scale = 1 - 0.52 * Math.pow(t, 0.94);
+    const rot = t * 2.18;
+    const rPts = [];
+    for (let i = 0; i <= seg; i++) {
+      const a = (i / seg) * Math.PI * 2;
+      const tri = 1 + 0.16 * Math.cos(a * 3);
+      const r = 45.2 * scale * tri;
+      const crownMax = H - 28 * t * (0.5 - 0.5 * Math.cos(a));
+      rPts.push(new THREE.Vector3(Math.cos(a + rot) * r, t * crownMax, Math.sin(a + rot) * r));
+    }
+    const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(rPts), ribMat);
+    line.renderOrder = 4;
+    stGroup.add(line);
+  }
+  addBeacon(stGroup, 0, H + 2, 0, 1.25, 1.1);
+  stGroup.position.set(124, 0, -60);
+  scene.add(stGroup);
+}
+
+// =========================================================
+// 3. 環球金融中心 SWFC（284, 0, -177）台形開口部を活かして精緻化
+// =========================================================
+{
+  const swfc = new THREE.Group();
+  const shape = new THREE.Shape();
+  shape.moveTo(-34, 0);
+  shape.lineTo(34, 0);
+  shape.lineTo(10, 492);
+  shape.lineTo(-10, 492);
+  shape.closePath();
+
+  const hole = new THREE.Path();
+  hole.moveTo(-13, 405);
+  hole.lineTo(13, 405);
+  hole.lineTo(8, 470);
+  hole.lineTo(-8, 470);
+  hole.closePath();
   shape.holes.push(hole);
-  const geo=new THREE.ExtrudeGeometry(shape,{depth:52,bevelEnabled:false});
-  const tower=new THREE.Mesh(geo,new THREE.MeshStandardMaterial({color:0x6f9fc0,roughness:.2,metalness:.5}));
-  tower.position.set(284,0,-177);scene.add(tower);
-}
-// 金茂大厦（段状）
-{
-  const group=new THREE.Group();
-  let w=54,y=0;
-  for(let i=0;i<13;i++){
-    const h=420/13;
-    const box=new THREE.Mesh(new THREE.BoxGeometry(w,h,w),new THREE.MeshStandardMaterial({color:0xc9b48a,roughness:.4,metalness:.35}));
-    box.position.y=y+h/2;group.add(box);y+=h;w*=.92;
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 52,
+    bevelEnabled: false,
+    UVGenerator: metricUVGenerator
+  });
+  geo.translate(0, 0, -26);
+
+  const swfcGlass = makeGlassCurtainMaterial([96, 146, 184], '#4b6b86', 0.24, 601, 20, 26, {
+    metalness: 0.78,
+    envMapIntensity: 1.85,
+    emissiveIntensity: 0.55
+  });
+  const swfcFrame = new THREE.MeshStandardMaterial({
+    color: 0x9ab4ca,
+    roughness: 0.24,
+    metalness: 0.80,
+    envMapIntensity: 1.5
+  });
+  const body = new THREE.Mesh(geo, [swfcGlass, swfcFrame]);
+  swfc.add(body);
+
+  // エッジ線と細い横・斜めフレーム線（構造美を引き締める）
+  const edgesLine = new THREE.LineSegments(
+    new THREE.EdgesGeometry(geo, 18),
+    new THREE.LineBasicMaterial({ color: 0xc8dcee, transparent: true, opacity: 0.65 })
+  );
+  swfc.add(edgesLine);
+
+  const bracePts = [];
+  const halfWidthAtY = y => 34 - (24 * (y / 492));
+  for (let y = 40; y < 400; y += 60) {
+    const w = halfWidthAtY(y) + 0.35;
+    // 横フレーム帯（前後）
+    bracePts.push(-w, y, 26.35, w, y, 26.35);
+    bracePts.push(-w, y, -26.35, w, y, -26.35);
+    // 斜めクロスフレーム（左右側）
+    if (y + 60 <= 400) {
+      const w2 = halfWidthAtY(y + 60) + 0.35;
+      bracePts.push(-w, y, 26.35, w2, y + 60, 26.35);
+      bracePts.push(w, y, 26.35, -w2, y + 60, 26.35);
+      bracePts.push(-w, y, -26.35, w2, y + 60, -26.35);
+      bracePts.push(w, y, -26.35, -w2, y + 60, -26.35);
+    }
   }
-  const spire=new THREE.Mesh(new THREE.CylinderGeometry(.7,3,42,8),new THREE.MeshStandardMaterial({color:0xc9b48a}));
-  spire.position.y=441;group.add(spire);
-  group.position.set(132,0,-251);scene.add(group);
+  const braceGeo = new THREE.BufferGeometry();
+  braceGeo.setAttribute('position', new THREE.Float32BufferAttribute(bracePts, 3));
+  swfc.add(new THREE.LineSegments(braceGeo, new THREE.LineBasicMaterial({ color: 0xb2cde4, transparent: true, opacity: 0.55 })));
+
+  // 台形開口部の内縁の明るいトリムライン
+  addBeacon(swfc, -9.5, 493, 0, 1.0, 0.5);
+  addBeacon(swfc, 9.5, 493, 0, 1.0, 2.0);
+  swfc.position.set(284, 0, -177);
+  scene.add(swfc);
 }
-// グライダー
-const glider=new THREE.Group();
-const wing=new THREE.Mesh(new THREE.BoxGeometry(14,.25,1.8),new THREE.MeshStandardMaterial({color:0xffffff}));glider.add(wing);
-const tail=new THREE.Mesh(new THREE.BoxGeometry(4.6,.2,1.1),new THREE.MeshStandardMaterial({color:0xffffff}));tail.position.set(0,.35,2.6);glider.add(tail);
-const nose=new THREE.Mesh(new THREE.ConeGeometry(.55,1.6,12),new THREE.MeshStandardMaterial({color:0xe8734a}));nose.rotation.x=-Math.PI/2;nose.position.z=-2.7;glider.add(nose);
-const body=new THREE.Mesh(new THREE.CapsuleGeometry(.55,3.4,4,8),new THREE.MeshStandardMaterial({color:0xe8734a}));
-body.rotation.x=Math.PI/2;body.position.z=-.4;glider.add(body);scene.add(glider);
-let heading=0,pitch=-0.04,speed=42,pos=new THREE.Vector3(0,190,700);
-let dragging=false,lastX=0,lastY=0,turn=0,climb=0;
-addEventListener('pointerdown',e=>{dragging=true;lastX=e.clientX;lastY=e.clientY;});
-addEventListener('pointerup',()=>{dragging=false;turn=0;climb=0;});
-addEventListener('pointermove',e=>{if(!dragging)return;turn=THREE.MathUtils.clamp((e.clientX-lastX)/45,-1,1);lastX=e.clientX;lastY=e.clientY;climb=THREE.MathUtils.clamp((e.clientY-lastY)/90,-1,1);});
-const clock=new THREE.Clock();
-function animate(){requestAnimationFrame(animate);const dt=Math.min(clock.getDelta(),.05);
-heading-=turn*dt*.85;pitch=THREE.MathUtils.clamp(pitch+climb*dt*.45,-.42,.32);
-if(!dragging)pitch+=( -0.035-pitch)*dt*.7;
-speed=THREE.MathUtils.clamp(speed+(-pitch)*55*dt-2.2*dt,24,78);
-const dir=new THREE.Vector3(Math.sin(heading)*Math.cos(pitch),Math.sin(pitch),-Math.cos(heading)*Math.cos(pitch));
-pos.addScaledVector(dir,speed*dt);
-if(pos.y<24){pos.y=24;pitch=Math.max(pitch,.03);}
-if(pos.y>520)pos.y=520;
-pos.x=THREE.MathUtils.clamp(pos.x,-900,900);pos.z=THREE.MathUtils.clamp(pos.z,-1500,1500);
-glider.visible=true;glider.position.copy(pos);glider.rotation.order='YXZ';glider.rotation.y=-heading;glider.rotation.x=pitch*1.6;glider.rotation.z=turn*.75;
-const back=new THREE.Vector3(Math.sin(heading),0,-Math.cos(heading)).multiplyScalar(-34);
-camera.position.copy(pos).add(back);camera.position.y+=10;
-camera.lookAt(pos.x+dir.x*40,pos.y+dir.y*40,pos.z+dir.z*40);
-renderer.render(scene,camera);}
+
+// =========================================================
+// 4. 金茂大厦（132, 0, -251）仏塔セットバック・縦金属フィン・クラウン尖塔
+// =========================================================
+function makeJinMaoMaterial(){
+  const W = 256, H = 256;
+  const colC = document.createElement('canvas'); colC.width = W; colC.height = H;
+  const emiC = document.createElement('canvas'); emiC.width = W; emiC.height = H;
+  const gc = colC.getContext('2d');
+  const ge = emiC.getContext('2d');
+  const r = mulberry32(777);
+
+  gc.fillStyle = '#475563';
+  gc.fillRect(0, 0, W, H);
+  ge.fillStyle = '#000';
+  ge.fillRect(0, 0, W, H);
+
+  // 窓の控えめな暖色点灯
+  const rows = 10, cols = 12;
+  const rh = H / rows, cw = W / cols;
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < cols; col++) {
+      if (r() < 0.24) {
+        const wc = r() > 0.4 ? '#ffe0a6' : '#ffca78';
+        gc.fillStyle = wc;
+        gc.fillRect(col * cw + 3, row * rh + 3, cw - 6, rh - 7);
+        ge.fillStyle = wc;
+        ge.fillRect(col * cw + 3, row * rh + 3, cw - 6, rh - 7);
+      }
+    }
+    gc.fillStyle = '#9aa1a4';
+    gc.fillRect(0, row * rh, W, 3);
+  }
+  // 特徴的な縦の金属フィン（シャンパンシルバー〜ブロンズ）
+  for (let col = 0; col < cols; col++) {
+    gc.fillStyle = '#cfc3a7';
+    gc.fillRect(col * cw, 0, 5, H);
+    gc.fillStyle = '#928876';
+    gc.fillRect(col * cw + 5, 0, 2, H);
+  }
+  const map = new THREE.CanvasTexture(colC);
+  const emi = new THREE.CanvasTexture(emiC);
+  [map, emi].forEach(t => {
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(1.5, 1.0);
+    t.colorSpace = THREE.SRGBColorSpace;
+  });
+  return new THREE.MeshStandardMaterial({
+    map,
+    emissive: 0xffffff,
+    emissiveMap: emi,
+    emissiveIntensity: 0.62,
+    roughness: 0.26,
+    metalness: 0.70,
+    envMapIntensity: 1.5
+  });
+}
+{
+  const jm = new THREE.Group();
+  const finMat = makeJinMaoMaterial();
+  const metalTrimMat = new THREE.MeshStandardMaterial({
+    color: 0xd4c8ae,
+    roughness: 0.22,
+    metalness: 0.80,
+    envMapIntensity: 1.65
+  });
+
+  // 仏塔モチーフの段階的セットバック（下ほど背が高く、上ほど短く）
+  const weights = [];
+  for (let i = 0; i < 13; i++) weights.push(Math.pow(0.895, i));
+  const wSum = weights.reduce((a, b) => a + b, 0);
+  const shaftTotalH = 342;
+  let curY = 0, curW = 54;
+  for (let i = 0; i < 13; i++) {
+    const h = (weights[i] / wSum) * shaftTotalH;
+    // 十字交差で角が段落ちする金茂大厦らしいシルエット
+    const b1 = new THREE.Mesh(new THREE.BoxGeometry(curW, h, curW * 0.70), finMat);
+    b1.position.y = curY + h * 0.5;
+    jm.add(b1);
+    const b2 = new THREE.Mesh(new THREE.BoxGeometry(curW * 0.70, h, curW), finMat);
+    b2.position.y = curY + h * 0.5;
+    jm.add(b2);
+    // くっきりした金属リム帯（セットバック段差を強調）
+    const rim = new THREE.Mesh(new THREE.BoxGeometry(curW * 0.90, 1.8, curW * 0.90), metalTrimMat);
+    rim.position.y = curY + h - 0.9;
+    jm.add(rim);
+
+    curY += h;
+    curW *= 0.935;
+  }
+
+  // 頂上のクラウン（塔冠）＋尖塔（総高 420.5m）
+  const crownBase = new THREE.Mesh(new THREE.BoxGeometry(curW * 0.92, 16, curW * 0.92), metalTrimMat);
+  crownBase.position.y = curY + 8;
+  jm.add(crownBase);
+  const crownMid = new THREE.Mesh(new THREE.BoxGeometry(curW * 0.62, 14, curW * 0.62), metalTrimMat);
+  crownMid.position.y = curY + 23;
+  jm.add(crownMid);
+  for (let i = 0; i < 8; i++) {
+    const a = i * Math.PI / 4;
+    const rib = new THREE.Mesh(new THREE.BoxGeometry(1.4, 24, 1.4), metalTrimMat);
+    rib.position.set(Math.cos(a) * curW * 0.42, curY + 20, Math.sin(a) * curW * 0.42);
+    jm.add(rib);
+  }
+  const spireH = 420.5 - (curY + 30);
+  const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 3.2, spireH, 10), metalTrimMat);
+  spire.position.y = curY + 30 + spireH * 0.5;
+  jm.add(spire);
+  addBeacon(jm, 0, 421.5, 0, 1.1, 1.8);
+
+  jm.position.set(132, 0, -251);
+  scene.add(jm);
+}
+
+// =========================================================
+// グライダー（表示・追従カメラ）
+// =========================================================
+const glider = new THREE.Group();
+const wing = new THREE.Mesh(new THREE.BoxGeometry(14, 0.25, 1.8), new THREE.MeshStandardMaterial({ color: 0xf4f4f6, roughness: 0.4 }));
+glider.add(wing);
+const tail = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.2, 1.1), new THREE.MeshStandardMaterial({ color: 0xf4f4f6, roughness: 0.4 }));
+tail.position.set(0, 0.35, 2.6);
+glider.add(tail);
+const fin = new THREE.Mesh(new THREE.BoxGeometry(0.22, 1.35, 1.25), new THREE.MeshStandardMaterial({ color: 0xe8734a, roughness: 0.45 }));
+fin.position.set(0, 0.65, 2.55);
+glider.add(fin);
+const nose = new THREE.Mesh(new THREE.ConeGeometry(0.55, 1.6, 12), new THREE.MeshStandardMaterial({ color: 0xe8734a, roughness: 0.42 }));
+nose.rotation.x = -Math.PI / 2;
+nose.position.z = -2.7;
+glider.add(nose);
+const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.55, 3.4, 4, 8), new THREE.MeshStandardMaterial({ color: 0xe8734a, roughness: 0.42 }));
+body.rotation.x = Math.PI / 2;
+body.position.z = -0.4;
+glider.add(body);
+scene.add(glider);
+
+// 初期構図：黄浦江の上空から少し引いて高めに配置し、上海中心の上端まで余裕を持って収める
+let heading = 0.03, pitch = -0.02, speed = 38;
+let pos = new THREE.Vector3(-20, 240, 960);
+let dragging = false, lastX = 0, lastY = 0, turn = 0, climb = 0;
+
+addEventListener('pointerdown', e => { dragging = true; lastX = e.clientX; lastY = e.clientY; });
+addEventListener('pointerup', () => { dragging = false; turn = 0; climb = 0; });
+addEventListener('pointermove', e => {
+  if (!dragging) return;
+  turn = THREE.MathUtils.clamp((e.clientX - lastX) / 45, -1, 1);
+  climb = THREE.MathUtils.clamp((e.clientY - lastY) / 90, -1, 1);
+  lastX = e.clientX; lastY = e.clientY;
+});
+
+const clock = new THREE.Clock();
+let elapsed = 0;
+function animate(){
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  elapsed += dt;
+
+  // 水面のさざ波をゆっくり流す
+  waterBump.offset.x = elapsed * 0.008;
+  waterBump.offset.y = elapsed * 0.004;
+
+  // 航空障害灯の点滅
+  for (let i = 0; i < beaconMeshes.length; i++) {
+    const bm = beaconMeshes[i];
+    const on = Math.sin(elapsed * 2.8 + bm.userData.phase) > 0.15;
+    bm.material.color.setHex(on ? 0xff2c2c : 0x451212);
+  }
+
+  heading -= turn * dt * 0.85;
+  pitch = THREE.MathUtils.clamp(pitch + climb * dt * 0.45, -0.42, 0.34);
+  if (!dragging) pitch += (-0.025 - pitch) * dt * 0.65;
+  speed = THREE.MathUtils.clamp(speed + (-pitch) * 55 * dt - 2.2 * dt, 24, 78);
+
+  const dir = new THREE.Vector3(
+    Math.sin(heading) * Math.cos(pitch),
+    Math.sin(pitch),
+    -Math.cos(heading) * Math.cos(pitch)
+  );
+  pos.addScaledVector(dir, speed * dt);
+  if (pos.y < 24) { pos.y = 24; pitch = Math.max(pitch, 0.03); }
+  if (pos.y > 720) pos.y = 720;
+  pos.x = THREE.MathUtils.clamp(pos.x, -1100, 1000);
+  pos.z = THREE.MathUtils.clamp(pos.z, -1500, 1500);
+
+  glider.visible = true;
+  glider.position.copy(pos);
+  glider.rotation.order = 'YXZ';
+  glider.rotation.y = -heading;
+  glider.rotation.x = pitch * 1.6;
+  glider.rotation.z = turn * 0.75;
+
+  const back = new THREE.Vector3(Math.sin(heading), 0, -Math.cos(heading)).multiplyScalar(-44);
+  camera.position.copy(pos).add(back);
+  camera.position.y += 13;
+  camera.lookAt(pos.x + dir.x * 60, pos.y + dir.y * 60, pos.z + dir.z * 60);
+
+  renderer.render(scene, camera);
+}
 animate();
-addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
-</script></body></html>
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// 検証用（デバッグログは最小限）
+console.info('Shanghai Glider loaded:', {
+  totalBuildings: buildings.length,
+  excludedLandmarkBuildings: excludedCount,
+  parapetInstances: parapetTransforms.length,
+  roofUnitInstances: hvacTransforms.length,
+  beacons: beaconMeshes.length
+});
+</script>
+</body>
+</html>
