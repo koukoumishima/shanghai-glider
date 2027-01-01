@@ -188,6 +188,7 @@ console.info('Shanghai Glider loaded:', {
   taggedMaterialBuildings: buildingInfo.taggedMatCount,
   landmarkGlb: landmarkInfo.glb,
   landmarkCode: landmarkInfo.code,
+  mergedBuildingMeshes: buildingInfo.mergedMeshes,
   dummyCityCount: dummyInfo.dummyCityCount,
   bundLightCount: shorefrontInfo.bundLightCount,
   boatCount: boats.length,
