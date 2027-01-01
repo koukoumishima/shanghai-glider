@@ -18,14 +18,15 @@ import { addBeacon } from './beacons.js';
 export const LANDMARK_DEFS = {
   pearl:         { x: -450.5, z: -766.6, excludeR: 65, rotDeg: 0,
                    modelPath: 'assets/models/pearl.glb',          targetHeight: 468,   yawOffset: 0,
-                   // 黒い柱・脚(低彩度×暗)のみ明度を底上げ。赤い球体は対象外。
-                   liftDarkColor: true, emissiveBoost: 0.02, emissiveTint: '#ffd8e6',
+                   // 柱・脚(低彩度/赤系でない)のみ明度底上げ＋弱い emissive で持ち上げ。
+                   // 赤い球体は isReddish 判定で保護(発光させない)。
+                   liftDarkColor: true, emissiveBoost: 0.08, emissiveTint: '#f2e0d2',
                    credit: '"Oriental Pearl Shanghai" by Drosovila (CC BY-NC)' },
   shanghaiTower: { x: 119.1,  z: -63.9,  excludeR: 40, rotDeg: 130.6,
                    modelPath: 'assets/models/shanghai_tower.glb', targetHeight: 632,   yawOffset: 0,
-                   // ガラスの透明感を戻す: metalness を 1→0.6 に緩和、roughness 0.2 で映り込み両立。
-                   // 上部の白飛びは roughnessMin ではなく postfx.js の Bloom threshold 側で抑える。
-                   envScale: 0.9, metalnessOverride: 0.6, roughnessOverride: 0.2,
+                   // ガラスの透明感を戻す: metalness 0.6。roughness 0.2→0.27 で上部グレアを軽く散らす。
+                   // Bloom threshold も 0.94 に上げて鏡面スポットの白飛びをさらに抑制。
+                   envScale: 0.9, metalnessOverride: 0.6, roughnessOverride: 0.27,
                    credit: '"Shanghai Tower" by NanoRay (CC BY)' },
   swfc:          { x: 289.0,  z: -176.9, excludeR: 38, rotDeg: 175.0,
                    modelPath: 'assets/models/swfc.glb',           targetHeight: 487.4, yawOffset: 0,
@@ -56,8 +57,9 @@ export const LANDMARK_DEFS = {
                    // 見えていた → opaque 化＋emissive ほぼオフ、metalness/roughness で
                    // アルミ格子・段差のコントラストを出す。
                    doubleSide: true, glassMode: 'opaque',
-                   envScale: 1.1, metalnessOverride: 0.4, roughnessOverride: 0.32,
-                   emissiveBoost: 0.02, emissiveTint: '#cfd0cc',
+                   // パネルをあと気持ち明るく(envScale1.1→1.18, emissiveBoost0.02→0.03)。高コントラストは維持。
+                   envScale: 1.18, metalnessOverride: 0.4, roughnessOverride: 0.32,
+                   emissiveBoost: 0.03, emissiveTint: '#d2d3cd',
                    credit: '"Jin Mao Tower" by Void.com (CC BY)' },
 };
 

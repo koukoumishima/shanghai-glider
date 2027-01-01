@@ -158,14 +158,25 @@ function normalize(root, def, renderer){
         if (def.tint != null && 'color' in m && m.color) {
           m.color.multiply(new THREE.Color(def.tint));
         }
-        // 黒い柱/脚など「低彩度×暗い」マテリアルのみ明度底上げ(pearl の赤球は対象外)
-        if (def.liftDarkColor && 'color' in m && m.color) {
+        // マテリアルが「赤系(球体)」かの判定。emissive/明度持ち上げの保護に使う。
+        //   base color が赤系 or マテリアル名が sphere/ball/pearl/red 系なら保護。
+        const nm = (m.name || '').toLowerCase();
+        let isReddish = /sphere|ball|pearl|red|rose|pink|magenta/.test(nm);
+        if (!isReddish && m.color) {
+          const c = { h: 0, s: 0, l: 0 }; m.color.getHSL(c);
+          // 赤〜マゼンタ系(hue 0 近辺 or 0.9 以上)でそこそこ彩度があるもの
+          if (c.s > 0.35 && (c.h < 0.06 || c.h > 0.9)) isReddish = true;
+        }
+
+        // 黒い柱/脚など「低彩度」マテリアルのみ明度底上げ(赤球は保護)。
+        // hasMap の場合 base color は白のことが多いので、color ではなく emissive で持ち上げる。
+        if (def.liftDarkColor && !isReddish && 'color' in m && m.color) {
           const hsl = { h: 0, s: 0, l: 0 }; m.color.getHSL(hsl);
           if (hsl.s < 0.25 && hsl.l < 0.30) m.color.setHSL(hsl.h, hsl.s, 0.42);
         }
         // ライトアップ持ち上げ。map があるものは emissiveMap に流用して立体感を保つ。
-        // map が無い均一マットは、全面ベタ発光で影が飛ぶので弱め(係数0.35)に留める。
-        if (def.emissiveBoost != null && 'emissive' in m && m.emissive) {
+        // map が無い均一マットは全面ベタ発光で影が飛ぶので弱め(0.35)。赤球は保護(発光させない)。
+        if (def.emissiveBoost != null && 'emissive' in m && m.emissive && !isReddish) {
           const hasMap = !!m.map;
           m.emissive.set(def.emissiveTint != null ? def.emissiveTint : '#ffffff');
           if (hasMap && !m.emissiveMap) m.emissiveMap = m.map;
@@ -184,6 +195,7 @@ function normalize(root, def, renderer){
             hasMap: !!m.map, opacity: m.opacity,
             emissive: m.emissive ? '#' + m.emissive.getHexString() : null,
             emissiveIntensity: m.emissiveIntensity,
+            protectedRed: isReddish,
           });
         }
       });
