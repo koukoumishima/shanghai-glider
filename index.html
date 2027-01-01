@@ -59,7 +59,7 @@ pos.addScaledVector(dir,speed*dt);
 if(pos.y<24){pos.y=24;pitch=Math.max(pitch,.03);}
 if(pos.y>520)pos.y=520;
 pos.x=THREE.MathUtils.clamp(pos.x,-900,900);pos.z=THREE.MathUtils.clamp(pos.z,-1500,1500);
-glider.position.copy(pos);glider.rotation.order='YXZ';glider.rotation.y=-heading;glider.rotation.x=pitch;glider.rotation.z=turn*.75;
+glider.position.copy(pos);glider.rotation.order='YXZ';glider.rotation.y=-heading;glider.rotation.x=pitch*1.6;glider.rotation.z=turn*.75;
 const back=new THREE.Vector3(Math.sin(heading),0,-Math.cos(heading)).multiplyScalar(-34);
 camera.position.copy(pos).add(back).add(new THREE.Vector3(0,11,0));
 camera.lookAt(pos.clone().add(dir.clone().multiplyScalar(80)));
