@@ -7,7 +7,7 @@
 // 外灘/陸家嘴ルール(石造 / ガラス / 中低層)をそのまま流用する。
 import * as THREE from 'three';
 import { rand, mulberry32 } from './util.js';
-import { metricUVGenerator, createBuildingMaterials } from './facades.js';
+import { createBuildingMaterials } from './facades.js';
 import { addBeacon } from './beacons.js';
 import { polyStats, shouldExcludeBuilding } from './buildings.js';
 
@@ -117,17 +117,50 @@ function estimateHeight(rec, st, isBund){
   return Math.round(Math.min(95, Math.max(15, 12 + Math.sqrt(a) * 0.9)) * jitter);
 }
 
-function addExtruded(poly, yBottom, yTop, wallMat, roofMat){
+// 壁と屋根を「それぞれ単一マテリアルの別ジオメトリ」として作る。
+// こうすると mergeGeometries(...,false) で安全にマージでき、2マテリアルグループの
+// materialIndex 連番化によるメッシュ脱落バグ(約2,200棟消失)を回避できる。
+// 壁 UV は metricUVGenerator と同じ実寸(U=外周距離, V=ワールドY)で帯テクスチャを合わせる。
+function buildWallGeo(poly, yBottom, yTop){
   const depth = yTop - yBottom;
   if (depth <= 0.5) return null;
+  // poly は [x,z]。押し出し後の座標系に合わせ Z は反転(既存 ExtrudeGeometry 相当: z->-z)
+  const pos = [], uv = [], idx = [];
+  let perim = 0;
+  const n = poly.length;
+  // 閉路でない場合も最後の辺は張らない(OSM footprint は基本閉路)
+  for (let i = 0; i < n; i++) {
+    const [x1, z1] = poly[i];
+    const [x2, z2] = poly[(i + 1) % n];
+    const ax = x1, az = -z1, bx = x2, bz = -z2;
+    const segLen = Math.hypot(bx - ax, bz - az);
+    if (segLen < 1e-4) continue;
+    const u0 = perim, u1 = perim + segLen;
+    perim += segLen;
+    const base = pos.length / 3;
+    // 4 頂点(下2・上2)。法線は computeVertexNormals に任せる。
+    pos.push(ax, yBottom, az,  bx, yBottom, bz,  bx, yTop, bz,  ax, yTop, az);
+    uv.push(u0, yBottom,  u1, yBottom,  u1, yTop,  u0, yTop);
+    idx.push(base, base + 1, base + 2,  base, base + 2, base + 3);
+  }
+  if (pos.length === 0) return null;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+
+function buildRoofGeo(poly, yTop){
+  // 屋根(上面キャップ)。ShapeGeometry を水平に寝かせ yTop へ。UV はワールド XZ(実寸)。
   const shape = new THREE.Shape();
   poly.forEach(([x, z], i) => i ? shape.lineTo(x, -z) : shape.moveTo(x, -z));
-  const geo = new THREE.ExtrudeGeometry(shape, {
-    depth, bevelEnabled: false, UVGenerator: metricUVGenerator
-  });
-  geo.rotateX(-Math.PI / 2);
-  geo.translate(0, yBottom, 0); // 床面へ(押し出しは 0..depth)
-  return geo; // メッシュ化せずジオメトリを返す(後でマテリアル別にマージ)
+  const g = new THREE.ShapeGeometry(shape); // XY 平面(Z=0)
+  g.rotateX(-Math.PI / 2);                  // XZ 平面へ(上向き)
+  g.translate(0, yTop, 0);
+  // ShapeGeometry の UV は XY そのまま ≒ 実寸 XZ。roof テクスチャの repeat 設定に合う。
+  return g;
 }
 
 export async function buildBuildingsOsm(scene, river){
@@ -139,23 +172,21 @@ export async function buildBuildingsOsm(scene, river){
   const data = await (await fetch('buildings_osm.json')).json();
   const overrides = await loadOverrides();
 
-  // ドローコール削減: (wallMat, roofMat) ペアごとにジオメトリを貯めて最後に 1 メッシュへ。
-  // ExtrudeGeometry は group(0=roof,1=wall) を持つので、mergeGeometries(..., true) で
-  // マテリアルグループを保持したままマージできる。
-  const mergeBuckets = new Map(); // key -> { mats:[roof,wall], geos:[] }
-  let matKeyCounter = 0;
-  const matKeyMap = new Map();
-  function matKey(mat){
-    if (!matKeyMap.has(mat)) matKeyMap.set(mat, ++matKeyCounter);
-    return matKeyMap.get(mat);
+  // ドローコール削減 ＋ 消失バグ回避:
+  // 壁と屋根を「単一マテリアルのバケット」に分けて貯め、mergeGeometries(geos, false)
+  // でマテリアルごとに 1 メッシュへマージする(2マテリアルグループのマージは使わない)。
+  const buckets = new Map(); // material -> { mat, geos:[] }
+  function bucketFor(mat){
+    let b = buckets.get(mat);
+    if (!b) { b = { mat, geos: [] }; buckets.set(mat, b); }
+    return b;
   }
+  let queuedWall = 0, queuedRoof = 0;
   function queueExtruded(poly, yBottom, yTop, wallMat, roofMat){
-    const geo = addExtruded(poly, yBottom, yTop, wallMat, roofMat);
-    if (!geo) return;
-    const key = `${matKey(roofMat)}:${matKey(wallMat)}`;
-    let bucket = mergeBuckets.get(key);
-    if (!bucket) { bucket = { mats: [roofMat, wallMat], geos: [] }; mergeBuckets.set(key, bucket); }
-    bucket.geos.push(geo);
+    const wg = buildWallGeo(poly, yBottom, yTop);
+    if (wg) { bucketFor(wallMat).geos.push(wg); queuedWall++; }
+    const rg = buildRoofGeo(poly, yTop);
+    if (rg) { bucketFor(roofMat).geos.push(rg); queuedRoof++; }
   }
 
   const parapetTransforms = [];
@@ -274,22 +305,30 @@ export async function buildBuildingsOsm(scene, river){
     }
   }
 
-  // マテリアルペアごとにジオメトリをマージして 1 メッシュに(ドローコール大幅削減)。
-  let mergedMeshes = 0;
-  for (const bucket of mergeBuckets.values()) {
+  // マテリアル(単一)ごとにジオメトリをマージして 1 メッシュに(ドローコール大幅削減)。
+  let mergedMeshes = 0, mergedTris = 0, mergedGeosTotal = 0;
+  for (const bucket of buckets.values()) {
     if (bucket.geos.length === 0) continue;
-    // useGroups=true で各ジオメトリの materialIndex(0=roof,1=wall)グループを保持。
-    const merged = mergeGeometries(bucket.geos, true);
+    mergedGeosTotal += bucket.geos.length;
+    const merged = mergeGeometries(bucket.geos, false); // 単一マテリアル=グループ不要
     if (!merged) {
-      // 稀にマージ失敗(属性不一致)したら個別にフォールバック。
-      bucket.geos.forEach(g => scene.add(new THREE.Mesh(g, bucket.mats)));
+      // マージ失敗(属性不一致)時は個別メッシュへ安全フォールバック(脱落させない)。
+      bucket.geos.forEach(g => scene.add(new THREE.Mesh(g, bucket.mat)));
       mergedMeshes += bucket.geos.length;
       continue;
     }
-    scene.add(new THREE.Mesh(merged, bucket.mats));
+    scene.add(new THREE.Mesh(merged, bucket.mat));
     mergedMeshes++;
+    const idxCount = merged.index ? merged.index.count
+      : (merged.getAttribute('position') ? merged.getAttribute('position').count : 0);
+    mergedTris += Math.floor(idxCount / 3);
     bucket.geos.forEach(g => g.dispose && g.dispose());
   }
+  // 脱落していないことの検証ログ(壁+屋根ジオメトリ数 = マージ元総数)。
+  console.info('buildingsOsm merge:', {
+    drawnPlain, drawnParts, queuedWall, queuedRoof,
+    mergeSourceGeos: mergedGeosTotal, mergedMeshes, mergedTris
+  });
 
   if (parapetTransforms.length > 0) {
     const inst = new THREE.InstancedMesh(
