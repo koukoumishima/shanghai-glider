@@ -133,10 +133,10 @@ pos.addScaledVector(dir,speed*dt);
 if(pos.y<24){pos.y=24;pitch=Math.max(pitch,.03);}
 if(pos.y>520)pos.y=520;
 pos.x=THREE.MathUtils.clamp(pos.x,-900,900);pos.z=THREE.MathUtils.clamp(pos.z,-1500,1500);
-glider.visible=false;glider.position.copy(pos);glider.rotation.order='YXZ';glider.rotation.y=-heading;glider.rotation.x=pitch*1.6;glider.rotation.z=turn*.75;
+glider.visible=true;glider.position.copy(pos);glider.rotation.order='YXZ';glider.rotation.y=-heading;glider.rotation.x=pitch*1.6;glider.rotation.z=turn*.75;
 const back=new THREE.Vector3(Math.sin(heading),0,-Math.cos(heading)).multiplyScalar(-34);
-camera.position.set(0,1150,950);
-camera.lookAt(0,0,-80);
+camera.position.copy(pos).add(back);camera.position.y+=10;
+camera.lookAt(pos.x+dir.x*40,pos.y+dir.y*40,pos.z+dir.z*40);
 renderer.render(scene,camera);}
 animate();
 addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
