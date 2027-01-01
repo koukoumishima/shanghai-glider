@@ -11,7 +11,7 @@
 import * as THREE from 'three';
 const scene=new THREE.Scene();
 scene.background=new THREE.Color(0xf6c177);
-scene.fog=new THREE.Fog(0xf6c177,300,2400);
+scene.fog=new THREE.Fog(0xf6c177,1600,4200);
 const camera=new THREE.PerspectiveCamera(62,innerWidth/innerHeight,0.1,5000);
 const renderer=new THREE.WebGLRenderer({antialias:true});
 renderer.setSize(innerWidth,innerHeight);renderer.setPixelRatio(Math.min(devicePixelRatio,2));
@@ -34,7 +34,7 @@ function windowTexture(base,lit){const c=document.createElement('canvas');c.widt
 const buildingMat=new THREE.MeshStandardMaterial({map:windowTexture('#d9c8ae','#ffe6a8'),roughness:.85});
 const glassMat=new THREE.MeshStandardMaterial({map:windowTexture('#5f93ad','#cfefff'),roughness:.3,metalness:.15});
 function box(x,z,w,d,h,mat){const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat||buildingMat);m.position.set(x,h/2,z);scene.add(m);return m;}
-const buildings=await (await fetch('buildings.json')).json();
+const buildings=[...(await (await fetch('buildings0.json')).json()),...(await (await fetch('buildings1.json')).json())];
 for(const b of buildings){
   const shape=new THREE.Shape();
   b.p.forEach(([x,z],i)=>i?shape.lineTo(x,-z):shape.moveTo(x,-z));
