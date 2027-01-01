@@ -1,0 +1,171 @@
+// エントリポイント：シーン／レンダラー／カメラを用意し、各モジュールを
+// 元の index.html と同じ順序で組み立て、アニメーションループを回す。
+//
+// 構築順は意図的に 1-A と同一に保つ（共有乱数 rand の消費順＝外灘演出→一般ビル、を維持するため）。
+// 見た目・操作感・数値はモジュール分割の前後で不変。
+import * as THREE from 'three';
+import { buildEnvironment, ACTIVE } from './environment.js';
+import { configureRenderer, initBloom, BLOOM_CFG } from './postfx.js';
+import { buildRiver } from './river.js';
+import { buildShorefront, buildBoats, buildDummyCity } from './scenery.js';
+import { buildRoads } from './roads.js';
+import { buildBuildings } from './buildings.js';
+import { buildLandmarks, SWFC_ROT_Y } from './landmarks.js';
+import { buildGlider } from './glider.js';
+import { createControls } from './controls.js';
+import { updateBeacons } from './beacons.js';
+
+// ---- シーン・レンダラー・カメラ --------------------------------------------
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.5, 9500);
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+configureRenderer(renderer);
+document.body.appendChild(renderer.domElement);
+
+// Bloom（非同期。失敗時は null フォールバック）
+let composer = null;
+initBloom(renderer, scene, camera).then(c => { composer = c; });
+
+// ---- 環境（空・霧・ライト・地面）------------------------------------------
+buildEnvironment(scene, renderer, ACTIVE);
+renderer.toneMappingExposure = ACTIVE.toneExposure;
+
+// ---- 川（以降の演出・道路・ビルが依存）------------------------------------
+const river = await buildRiver(scene);
+
+// ---- 外灘/東岸の演出（★ buildBuildings より前＝共有乱数の消費順を維持）----
+const shorefrontInfo = buildShorefront(scene, river);
+const boats = buildBoats(scene);
+
+// ---- 道路 ------------------------------------------------------------------
+const roadInfo = await buildRoads(scene, river);
+
+// ---- 一般ビル（★ 外灘演出の後に実行）-------------------------------------
+const buildingInfo = await buildBuildings(scene, river);
+
+// ---- 遠景ダミー街区 & 4大ランドマーク -------------------------------------
+const dummyInfo = buildDummyCity(scene, river);
+buildLandmarks(scene);
+
+// ---- グライダー ------------------------------------------------------------
+const glider = buildGlider(scene);
+
+// ---- 操作 ------------------------------------------------------------------
+const input = createControls();
+
+// ---- 飛行状態（1-A の初期視点・パラメータ）--------------------------------
+// 手前の実在高層ビル(約 -299,-395,h250)と東方明珠塔はほぼ一直線で、下球・脚元の
+// 重なりは幾何的に完全解消できない。カメラを西・高めへ寄せ重なりを最小化した値。
+let heading = 1.28, pitch = -0.02, speed = 36;
+const pos = new THREE.Vector3(-1030, 400, 50);
+let turn = 0, climb = 0, roll = 0;
+
+// ---- アニメーションループ --------------------------------------------------
+const clock = new THREE.Clock();
+let elapsed = 0;
+const tmpPt = new THREE.Vector3(), tmpTan = new THREE.Vector3(), tmpSide = new THREE.Vector3();
+
+function animate(){
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  elapsed += dt;
+
+  // 黄浦江のさざ波・縦揺らぎ反射
+  river.waterBump.offset.x = elapsed * 0.010;
+  river.waterBump.offset.y = elapsed * 0.005;
+  river.waterShimmer.offset.x = Math.sin(elapsed * 0.25) * 0.025;
+  river.waterShimmer.offset.y = elapsed * 0.012;
+
+  // 航空障害灯（点滅＋距離減衰）
+  updateBeacons(camera, elapsed);
+
+  // 観光船・フェリーの往復航行
+  for (let i = 0; i < boats.length; i++) {
+    const b = boats[i];
+    b.t += b.dir * b.speed * dt;
+    if (b.t > 0.94) { b.t = 0.94; b.dir = -1; }
+    if (b.t < 0.06) { b.t = 0.06; b.dir = 1; }
+    river.riverCurve.getPoint(b.t, tmpPt);
+    river.riverCurve.getTangent(b.t, tmpTan);
+    tmpSide.set(-tmpTan.z, 0, tmpTan.x).normalize();
+    b.mesh.position.set(
+      tmpPt.x + tmpSide.x * b.laneOffset,
+      0.0,
+      tmpPt.z + tmpSide.z * b.laneOffset
+    );
+    const fx = tmpTan.x * b.dir, fz = tmpTan.z * b.dir;
+    b.mesh.rotation.y = Math.atan2(fx, fz);
+  }
+
+  // 入力合成（引っ張りスティック + キーボード）
+  let keyTurn = 0, keyClimb = 0;
+  if (input.keys.has('ArrowLeft') || input.keys.has('KeyA')) keyTurn -= 1;
+  if (input.keys.has('ArrowRight') || input.keys.has('KeyD')) keyTurn += 1;
+  if (input.keys.has('ArrowUp') || input.keys.has('KeyW')) keyClimb += 1;
+  if (input.keys.has('ArrowDown') || input.keys.has('KeyS')) keyClimb -= 1;
+
+  const targetTurn = THREE.MathUtils.clamp(input.ptrTurn + keyTurn, -1, 1);
+  const targetClimb = THREE.MathUtils.clamp(input.ptrClimb + keyClimb, -1, 1);
+
+  const smooth = 1 - Math.exp(-7.5 * dt);
+  turn += (targetTurn - turn) * smooth;
+  climb += (targetClimb - climb) * smooth;
+
+  // 符号確認済み：右入力(+turn) => heading増加(右旋回) & roll減少(右翼が下がる)
+  heading += turn * dt * 0.92;
+  if (Math.abs(targetClimb) > 0.001 || Math.abs(climb) > 0.01) {
+    pitch = THREE.MathUtils.clamp(pitch + climb * dt * 0.52, -0.40, 0.34);
+  } else {
+    pitch = THREE.MathUtils.lerp(pitch, -0.025, 1 - Math.exp(-1.1 * dt));
+  }
+  const targetRoll = -turn * 0.56;
+  roll += (targetRoll - roll) * (1 - Math.exp(-8.5 * dt));
+
+  speed = THREE.MathUtils.clamp(speed + (-pitch) * 52 * dt - 2.0 * dt, 24, 78);
+
+  const dir = new THREE.Vector3(
+    Math.sin(heading) * Math.cos(pitch),
+    Math.sin(pitch),
+    -Math.cos(heading) * Math.cos(pitch)
+  );
+  pos.addScaledVector(dir, speed * dt);
+  if (pos.y < 24) { pos.y = 24; pitch = Math.max(pitch, 0.03); }
+  if (pos.y > 720) pos.y = 720;
+  pos.x = THREE.MathUtils.clamp(pos.x, -1250, 1050);
+  pos.z = THREE.MathUtils.clamp(pos.z, -1500, 1500);
+
+  glider.visible = true;
+  glider.position.copy(pos);
+  glider.rotation.order = 'YXZ';
+  glider.rotation.y = -heading;
+  glider.rotation.x = pitch * 1.45;
+  glider.rotation.z = roll;
+
+  const back = new THREE.Vector3(Math.sin(heading), 0, -Math.cos(heading)).multiplyScalar(-44);
+  camera.position.copy(pos).add(back);
+  camera.position.y += 13;
+  camera.lookAt(pos.x + dir.x * 60, pos.y + dir.y * 60, pos.z + dir.z * 60);
+
+  if (composer) composer.render();
+  else renderer.render(scene, camera);
+}
+animate();
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  if (composer) composer.setSize(innerWidth, innerHeight);
+});
+
+console.info('Shanghai Glider loaded:', {
+  totalBuildings: buildingInfo.totalBuildings,
+  excludedLandmarkBuildings: buildingInfo.excludedCount,
+  dummyCityCount: dummyInfo.dummyCityCount,
+  bundLightCount: shorefrontInfo.bundLightCount,
+  boatCount: boats.length,
+  roadExcludedSubSegs: roadInfo.roadExcludedSubSegs,
+  streetLampCount: roadInfo.streetLampCount,
+  swfcRotationDeg: Math.round(SWFC_ROT_Y * 180 / Math.PI),
+  bloom: BLOOM_CFG
+});
