@@ -40,9 +40,11 @@ import urllib.parse
 # ============================================================================
 # 投影パラメータ(Phase 0 の推定値をデフォルト。CLI で上書き可)
 # ============================================================================
-LAT0 = 31.234970
-LON0 = 121.500014
-S = 110974.8
+# Phase 0 で確定。元スクリプトは (31.235, 121.5) + 球面定数 pi*R/180 (R=6371000)。
+# --check-align で残差中央値 1.80m(最小)を確認済み。
+LAT0 = 31.235
+LON0 = 121.5
+S = math.pi * 6371000 / 180.0  # ≈ 111194.93 (deg -> m)
 SGNZ = -1
 
 # 比較用: キリの良い原点 + 標準 deg->m 定数
@@ -224,44 +226,37 @@ def convert_buildings(osm):
     els = osm.get("elements", [])
     by_id = {(e["type"], e["id"]): e for e in els}
 
-    # まず relation の outer/inner を構成して親子判定に使う
     out = []
-    part_parents = set()  # part を内包する親 building の (type,id)
-
     # 親候補(building) の外周ポリゴンを集め、part の重心がどの親に入るか後で判定
-    building_polys = []  # (key, outer_rings[list of [[x,z]...]], tags)
+    building_polys = []  # (osm_id, outer_rings[list of [[x,z]...]])
 
-    def rings_of(el):
-        """way: 単一リング。relation: outer/inner のリング群(外周のみ使用)。"""
+    # multipolygon の外周とみなすロール(inner は穴なので今回は描画外周に使わない)
+    OUTER_ROLES = ("outer", "outline", "", None)
+
+    def outer_rings_of(el):
+        """way: 単一リング。relation: outer/outline ロールのリング群。"""
         if el["type"] == "way":
             g = el.get("geometry")
             return [ring_xy(g)] if g else []
-        # relation
-        outers = []
+        rings = []
         for m in el.get("members", []):
-            if m.get("type") == "way" and m.get("role") in ("outer", "", None):
+            if m.get("type") == "way" and m.get("role") in OUTER_ROLES:
                 g = m.get("geometry")
                 if g:
-                    outers.append(ring_xy(g))
-        return outers
+                    r = ring_xy(g)
+                    if r:
+                        rings.append(r)
+        return rings
 
-    for el in els:
-        tags = el.get("tags", {}) or {}
-        is_part = "building:part" in tags
-        is_building = "building" in tags or tags.get("type") == "building"
-        if not (is_part or is_building):
-            continue
-        rings = rings_of(el)
-        if not rings or not rings[0]:
-            continue
+    def make_record(osm_id, eltype, is_relation, is_part, rings, tags):
         h, _src = height_from_tags(tags)
         rec = {
-            "osm_id": f"{el['type']}/{el['id']}",
-            "type": el["type"],
-            "relation": el["type"] == "relation",
+            "osm_id": osm_id,
+            "type": eltype,
+            "relation": is_relation,
             "part": bool(is_part),
-            "p": rings[0],                      # 代表外周(描画用)
-            "rings": rings if len(rings) > 1 else None,  # 複数 outer のとき保持
+            "p": rings[0],
+            "rings": rings if len(rings) > 1 else None,
             "h": h if h is not None else None,
             "min_h": num_or_none(tags.get("min_height")),
             "levels": num_or_none(tags.get("building:levels")),
@@ -279,12 +274,44 @@ def convert_buildings(osm):
                 "direction": tags.get("roof:direction"),
             },
         }
-        # roof が全て None なら省く(ファイルを軽く)
         if all(v is None for v in rec["roof"].values()):
             rec["roof"] = None
-        out.append(rec)
-        if is_building and not is_part:
-            building_polys.append((rec["osm_id"], rings, rec))
+        return rec
+
+    for el in els:
+        tags = el.get("tags", {}) or {}
+        is_part = "building:part" in tags
+        is_building = "building" in tags or tags.get("type") == "building"
+        if not (is_part or is_building):
+            continue
+        rings = outer_rings_of(el)
+        is_relation = el["type"] == "relation"
+
+        if rings and rings[0]:
+            rec = make_record(f"{el['type']}/{el['id']}", el["type"],
+                              is_relation, is_part, rings, tags)
+            out.append(rec)
+            if is_building and not is_part:
+                building_polys.append((rec["osm_id"], rings))
+
+        # Simple-3D-Buildings / building relation のメンバー part を取り込む。
+        # (part ジオメトリが relation のメンバー way 側に乗っているケース)
+        if is_relation:
+            for m in el.get("members", []):
+                mtags = m.get("tags", {}) or {}
+                mrole = m.get("role")
+                is_mpart = ("building:part" in mtags) or (mrole == "part")
+                if not is_mpart:
+                    continue
+                g = m.get("geometry")
+                if not g:
+                    continue
+                mr = ring_xy(g)
+                if len(mr) < 3:
+                    continue
+                ref = m.get("ref", "?")
+                prec = make_record(f"way/{ref}", "way", False, True, [mr], mtags)
+                out.append(prec)
 
     # part → 親 building 判定(part 重心が親外周内なら hasParts を立てる)
     def centroid(ring):
@@ -312,7 +339,7 @@ def convert_buildings(osm):
         if not rec["part"]:
             continue
         cx, cz = centroid(rec["p"])
-        for pid, rings, prec in building_polys:
+        for pid, rings in building_polys:
             if any(point_in_ring(cx, cz, r) for r in rings):
                 parents_with_parts.add(pid)
                 break
@@ -443,6 +470,55 @@ def check_alignment(raw):
 
 
 # ---- 出力 ------------------------------------------------------------------
+def inspect_raw(raw):
+    """生データの建物 way/relation 件数、relation のタグ種別・メンバーのロール分布を集計。
+    relation:0 の原因(Overpass が返していない vs パーサ取りこぼし)の切り分けに使う。"""
+    from collections import Counter
+    osm = raw["queries"]["buildings"]
+    els = osm.get("elements", [])
+    type_cnt = Counter(e.get("type") for e in els)
+    print("=== inspect-raw: buildings クエリの生データ集計 ===")
+    print(f"  element type 件数: {dict(type_cnt)}")
+
+    rels = [e for e in els if e.get("type") == "relation"]
+    print(f"  relation 総数: {len(rels)}")
+    rel_tag_kinds = Counter()
+    role_cnt = Counter()
+    member_type_cnt = Counter()
+    rel_with_geom = 0
+    rel_part_members = 0
+    for e in rels:
+        t = e.get("tags", {}) or {}
+        if "building" in t:
+            rel_tag_kinds["building"] += 1
+        if "building:part" in t:
+            rel_tag_kinds["building:part"] += 1
+        if t.get("type"):
+            rel_tag_kinds[f"type={t.get('type')}"] += 1
+        has_geom = False
+        for m in e.get("members", []):
+            member_type_cnt[m.get("type")] += 1
+            role_cnt[m.get("role") or "(empty)"] += 1
+            if m.get("geometry"):
+                has_geom = True
+            mt = m.get("tags", {}) or {}
+            if ("building:part" in mt) or (m.get("role") == "part"):
+                rel_part_members += 1
+        if has_geom:
+            rel_with_geom += 1
+    print(f"  relation タグ種別: {dict(rel_tag_kinds)}")
+    print(f"  メンバー type 分布: {dict(member_type_cnt)}")
+    print(f"  メンバー role 分布: {dict(role_cnt)}")
+    print(f"  ジオメトリ付き relation: {rel_with_geom}/{len(rels)}")
+    print(f"  part とみなせるメンバー数: {rel_part_members}")
+    if len(rels) == 0:
+        print("  => Overpass が building relation を返していない"
+              "(このエリアに存在しない可能性が高い)。")
+    else:
+        print("  => relation は存在。パーサが outer/outline/part を拾えているか"
+              " 変換後サマリの relation 件数で確認。")
+
+
 def write_json(name, obj):
     path = os.path.join(_root(), name)
     with open(path, "w", encoding="utf-8") as f:
@@ -456,6 +532,8 @@ def main():
     ap.add_argument("--save-raw", help="取得した生データをこのパスに保存")
     ap.add_argument("--check-align", action="store_true",
                     help="投影候補の端ズレ比較のみ行い、ファイルは書かない")
+    ap.add_argument("--inspect-raw", action="store_true",
+                    help="生データの relation/part 構造を集計して診断表示(変換しない)")
     ap.add_argument("--lat0", type=float, default=None)
     ap.add_argument("--lon0", type=float, default=None)
     ap.add_argument("--scale", type=float, default=None, help="S(deg->m)")
@@ -484,6 +562,10 @@ def main():
             with open(args.save_raw, "w", encoding="utf-8") as f:
                 json.dump(raw, f)
             print(f"[info] 生データ保存: {args.save_raw}", file=sys.stderr)
+
+    if args.inspect_raw:
+        inspect_raw(raw)
+        return
 
     if args.check_align:
         check_alignment(raw)
