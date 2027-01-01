@@ -34,6 +34,12 @@ function windowTexture(base,lit){const c=document.createElement('canvas');c.widt
 const buildingMat=new THREE.MeshStandardMaterial({map:windowTexture('#d9c8ae','#ffe6a8'),roughness:.85});
 const glassMat=new THREE.MeshStandardMaterial({map:windowTexture('#5f93ad','#cfefff'),roughness:.3,metalness:.15});
 function box(x,z,w,d,h,mat){const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat||buildingMat);m.position.set(x,h/2,z);scene.add(m);return m;}
+const roads=[...(await (await fetch('roads0.json')).json()),...(await (await fetch('roads1.json')).json()),...(await (await fetch('roads2.json')).json())];
+const roadMat=new THREE.LineBasicMaterial({color:0x5a5a52});
+for(const pts of roads){
+  const geo=new THREE.BufferGeometry().setFromPoints(pts.map(([x,z])=>new THREE.Vector3(x,0.5,z)));
+  scene.add(new THREE.Line(geo,roadMat));
+}
 const buildings=[...(await (await fetch('buildings0.json')).json()),...(await (await fetch('buildings1.json')).json())];
 for(const b of buildings){
   const shape=new THREE.Shape();
