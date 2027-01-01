@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>上海グライダー</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#f6c177;font-family:sans-serif}
+#hud{position:fixed;left:14px;top:12px;color:#fff;text-shadow:0 1px 8px rgba(0,0,0,.35);font-weight:700}
+#hud small{display:block;font-weight:400;opacity:.9}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}</script>
+</head><body>
+<div id="hud">上海グライダー<small>ドラッグで向きを変える</small></div>
+<script type="module">
+import * as THREE from 'three';
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0xf6c177);
+scene.fog=new THREE.Fog(0xf6c177,300,2400);
+const camera=new THREE.PerspectiveCamera(62,innerWidth/innerHeight,0.1,5000);
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth,innerHeight);renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+document.body.appendChild(renderer.domElement);
+scene.add(new THREE.HemisphereLight(0xfff2df,0x355070,1.4));
+const sun=new THREE.DirectionalLight(0xffe0b3,2);sun.position.set(-400,500,200);scene.add(sun);
+// 黄浦江
+const river=new THREE.Mesh(new THREE.PlaneGeometry(260,3000),new THREE.MeshStandardMaterial({color:0x3d7ea6,roughness:.25}));
+river.rotation.x=-Math.PI/2;river.position.y=-2;scene.add(river);
+const groundMat=new THREE.MeshStandardMaterial({color:0x8a9a7b});
+for(const x of [-650,650]){const g=new THREE.Mesh(new THREE.PlaneGeometry(1100,3000),groundMat);g.rotation.x=-Math.PI/2;g.position.set(x,-3,0);scene.add(g);}
+// 建物（外灘側は低く、陸家嘴側は高く）
+const buildingMat=new THREE.MeshStandardMaterial({color:0xe8e3d9,roughness:.8});
+const glassMat=new THREE.MeshStandardMaterial({color:0x7fb3c8,roughness:.35,metalness:.1});
+function box(x,z,w,d,h,mat){const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat||buildingMat);m.position.set(x,h/2,z);scene.add(m);return m;}
+let seed=7;const rand=()=>{seed=(seed*16807)%2147483647;return seed/2147483647;};
+for(let i=0;i<220;i++){const z=-1400+rand()*2800;box(-210-rand()*500,z,28+rand()*45,28+rand()*45,18+rand()*55);}
+for(let i=0;i<180;i++){const z=-1400+rand()*2800;box(210+rand()*520,z,30+rand()*55,30+rand()*55,60+rand()*260,rand()>.45?glassMat:buildingMat);}
+// 東方明珠っぽい塔
+const tower=new THREE.Group();
+const shaft=new THREE.Mesh(new THREE.CylinderGeometry(7,13,300,12),new THREE.MeshStandardMaterial({color:0xd96c7b}));shaft.position.y=150;tower.add(shaft);
+for(const [y,r] of [[120,26],[230,20]]){const s=new THREE.Mesh(new THREE.SphereGeometry(r,24,16),new THREE.MeshStandardMaterial({color:0xe88ca0}));s.position.y=y;tower.add(s);}
+tower.position.set(300,0,-80);scene.add(tower);
+box(430,120,70,70,420,glassMat);box(520,-220,60,60,360,glassMat);box(380,320,55,55,300,glassMat);
+// グライダー
+const glider=new THREE.Group();
+const wing=new THREE.Mesh(new THREE.BoxGeometry(14,.25,1.8),new THREE.MeshStandardMaterial({color:0xffffff}));glider.add(wing);
+const body=new THREE.Mesh(new THREE.CapsuleGeometry(.55,3.4,4,8),new THREE.MeshStandardMaterial({color:0xe8734a}));
+body.rotation.x=Math.PI/2;glider.add(body);scene.add(glider);
+let heading=0,pitch=-0.04,speed=42,pos=new THREE.Vector3(0,190,700);
+let dragging=false,lastX=0,lastY=0,turn=0,climb=0;
+addEventListener('pointerdown',e=>{dragging=true;lastX=e.clientX;lastY=e.clientY;});
+addEventListener('pointerup',()=>{dragging=false;turn=0;climb=0;});
+addEventListener('pointermove',e=>{if(!dragging)return;turn=THREE.MathUtils.clamp((e.clientX-lastX)/90,-1,1);climb=THREE.MathUtils.clamp((lastY-e.clientY)/90,-1,1);});
+const clock=new THREE.Clock();
+function animate(){requestAnimationFrame(animate);const dt=Math.min(clock.getDelta(),.05);
+heading-=turn*dt*.85;pitch=THREE.MathUtils.clamp(pitch+climb*dt*.45,-.42,.32);
+if(!dragging)pitch+=( -0.035-pitch)*dt*.7;
+speed=THREE.MathUtils.clamp(speed+(-pitch)*55*dt-2.2*dt,24,78);
+const dir=new THREE.Vector3(Math.sin(heading)*Math.cos(pitch),Math.sin(pitch),-Math.cos(heading)*Math.cos(pitch));
+pos.addScaledVector(dir,speed*dt);
+if(pos.y<24){pos.y=24;pitch=Math.max(pitch,.03);}
+if(pos.y>520)pos.y=520;
+pos.x=THREE.MathUtils.clamp(pos.x,-900,900);pos.z=THREE.MathUtils.clamp(pos.z,-1500,1500);
+glider.position.copy(pos);glider.rotation.set(-pitch,heading,turn*.75,'YXZ');
+const back=new THREE.Vector3(Math.sin(heading),0,-Math.cos(heading)).multiplyScalar(-34);
+camera.position.copy(pos).add(back).add(new THREE.Vector3(0,11,0));
+camera.lookAt(pos.clone().add(dir.clone().multiplyScalar(80)));
+renderer.render(scene,camera);}
+animate();
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
+</script></body></html>
