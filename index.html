@@ -28,15 +28,15 @@ function windowTexture(base,lit){const c=document.createElement('canvas');c.widt
 const buildingMat=new THREE.MeshStandardMaterial({map:windowTexture('#d9c8ae','#ffe6a8'),roughness:.85});
 const glassMat=new THREE.MeshStandardMaterial({map:windowTexture('#5f93ad','#cfefff'),roughness:.3,metalness:.15});
 function box(x,z,w,d,h,mat){const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat||buildingMat);m.position.set(x,h/2,z);scene.add(m);return m;}
-let seed=7;const rand=()=>{seed=(seed*16807)%2147483647;return seed/2147483647;};
-for(let i=0;i<220;i++){const z=-1400+rand()*2800;box(-210-rand()*500,z,28+rand()*45,28+rand()*45,18+rand()*55);}
-for(let i=0;i<180;i++){const z=-1400+rand()*2800;box(210+rand()*520,z,30+rand()*55,30+rand()*55,60+rand()*260,rand()>.45?glassMat:buildingMat);}
-// 東方明珠っぽい塔
-const tower=new THREE.Group();
-const shaft=new THREE.Mesh(new THREE.CylinderGeometry(7,13,300,12),new THREE.MeshStandardMaterial({color:0xd96c7b}));shaft.position.y=150;tower.add(shaft);
-for(const [y,r] of [[120,26],[230,20]]){const s=new THREE.Mesh(new THREE.SphereGeometry(r,24,16),new THREE.MeshStandardMaterial({color:0xe88ca0}));s.position.y=y;tower.add(s);}
-tower.position.set(300,0,-80);scene.add(tower);
-box(430,120,70,70,420,glassMat);box(520,-220,60,60,360,glassMat);box(380,320,55,55,300,glassMat);
+const buildings=await (await fetch('buildings.json')).json();
+for(const b of buildings){
+  const shape=new THREE.Shape();
+  b.p.forEach(([x,z],i)=>i?shape.lineTo(x,-z):shape.moveTo(x,-z));
+  const geo=new THREE.ExtrudeGeometry(shape,{depth:b.h,bevelEnabled:false});
+  geo.rotateX(-Math.PI/2);
+  const mesh=new THREE.Mesh(geo,b.h>90?glassMat:buildingMat);
+  scene.add(mesh);
+}
 // グライダー
 const glider=new THREE.Group();
 const wing=new THREE.Mesh(new THREE.BoxGeometry(14,.25,1.8),new THREE.MeshStandardMaterial({color:0xffffff}));glider.add(wing);
