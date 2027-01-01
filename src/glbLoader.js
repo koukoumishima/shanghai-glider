@@ -4,18 +4,28 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
-let _loader = null;
-function loader(){
-  if (_loader) return _loader;
-  _loader = new GLTFLoader();
-  // Draco 圧縮 glb に対応(未使用でも設定だけしておく。デコーダは three r160 同梱の CDN)。
-  // 圧縮を使わない .glb でも問題なく読める。
-  import('three/addons/loaders/DRACOLoader.js').then(({ DRACOLoader }) => {
-    const draco = new DRACOLoader();
-    draco.setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/');
-    _loader.setDRACOLoader(draco);
-  }).catch(() => { /* Draco 不要ならスキップ */ });
-  return _loader;
+// three r160 同梱の Draco デコーダ。GLTFLoader 用の正規サブフォルダ(gltf/)を指す。
+// この配下に draco_decoder.js / draco_decoder.wasm / draco_wasm_wrapper.js が存在する
+// (r160 の examples/jsm/libs/draco/gltf/)。末尾スラッシュ必須。
+const DRACO_PATH = 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/gltf/';
+
+let _loaderPromise = null;
+// GLTFLoader を 1 度だけ生成し、Draco を非同期で確実にセットしてから返す(競合回避)。
+// 非圧縮 .glb は Draco 設定に関わらず読めるため、Draco import 失敗時も GLTFLoader は返す。
+function getLoader(){
+  if (_loaderPromise) return _loaderPromise;
+  _loaderPromise = (async () => {
+    const gltf = new GLTFLoader();
+    try {
+      const { DRACOLoader } = await import('three/addons/loaders/DRACOLoader.js');
+      const draco = new DRACOLoader();
+      draco.setDecoderPath(DRACO_PATH);
+      draco.preload(); // デコーダを事前取得(失敗しても非圧縮 glb には影響しない)
+      gltf.setDRACOLoader(draco);
+    } catch (_) { /* Draco 不要/失敗でも続行 */ }
+    return gltf;
+  })();
+  return _loaderPromise;
 }
 
 // gltf.scene を「底面 y=0 接地 → targetHeight へ等比スケール → (rotDeg+yawOffset) 回転」し、
@@ -64,9 +74,10 @@ function normalize(root, def, renderer){
 }
 
 // 1 つのランドマーク .glb を読み込む。成功で正規化済み Group、失敗で reject。
-export function loadLandmarkModel(def, renderer){
+export async function loadLandmarkModel(def, renderer){
+  const gltfLoader = await getLoader();
   return new Promise((resolve, reject) => {
-    loader().load(
+    gltfLoader.load(
       def.modelPath,
       gltf => {
         try {

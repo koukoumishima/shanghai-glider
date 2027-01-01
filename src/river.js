@@ -65,18 +65,38 @@ export async function buildRiver(scene){
   const waterBump = makeWaterBumpTexture();
   const waterShimmer = makeWaterShimmerTexture();
   const waterMat = new THREE.MeshPhysicalMaterial({
-    color: 0x163747,
-    roughness: 0.11,
-    metalness: 0.62,
-    clearcoat: 0.92,
-    clearcoatRoughness: 0.09,
+    color: 0x153341,
+    roughness: 0.085,           // さらに鏡面寄り(空・対岸の映り込みを強める)
+    metalness: 0.66,
+    clearcoat: 0.96,
+    clearcoatRoughness: 0.07,
     bumpMap: waterBump,
-    bumpScale: 0.68,
+    bumpScale: 0.52,            // 細かい波(強すぎないようやや控えめ)
     emissive: 0xffffff,
     emissiveMap: waterShimmer,
-    emissiveIntensity: 0.34,
-    envMapIntensity: 1.35
+    emissiveIntensity: 0.32,
+    envMapIntensity: 1.85       // 薄暮 PMREM の反射を強調
   });
+  // フレネル: 視線が水平に近い遠景ほど反射を強める(第2パス無しで 60fps 維持)。
+  // 環境マップ反射(空・対岸ビル・光)の寄与を grazing 角で持ち上げる。
+  waterMat.onBeforeCompile = shader => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWorldPosW;')
+      .replace('#include <worldpos_vertex>',
+        '#include <worldpos_vertex>\n#ifdef USE_ALPHAHASH\n#endif\n vWorldPosW = (modelMatrix * vec4(transformed,1.0)).xyz;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWorldPosW;')
+      .replace('#include <envmap_physical_pars_fragment>', '#include <envmap_physical_pars_fragment>')
+      .replace('#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        {
+          vec3 V = normalize(cameraPosition - vWorldPosW);
+          float fres = pow(1.0 - clamp(V.y, 0.0, 1.0), 4.0); // 水平に近いほど 1
+          // 薄暮の空色を grazing 反射として足す(遠景のベージュ白浮きは避け寒色寄り)
+          totalEmissiveRadiance += vec3(0.16, 0.22, 0.30) * fres * 0.9;
+        }`);
+  };
+  waterMat.customProgramCacheKey = () => 'shanghai-water-fresnel-1';
 
   const riverPolys = await (await fetch('river.json')).json();
   const riverBoxes = [];

@@ -6,7 +6,7 @@
 // 素材/色フォールバックの精緻化・roof 形状・窓明かり等は ② 以降。今は既存 facades.js の
 // 外灘/陸家嘴ルール(石造 / ガラス / 中低層)をそのまま流用する。
 import * as THREE from 'three';
-import { rand } from './util.js';
+import { rand, mulberry32 } from './util.js';
 import { metricUVGenerator, createBuildingMaterials } from './facades.js';
 import { addBeacon } from './beacons.js';
 import { polyStats, shouldExcludeBuilding } from './buildings.js';
@@ -27,23 +27,66 @@ async function loadOverrides(){
   }
 }
 
+// 薄暮の「点き始め」窓明かり用の実寸タイル emissive テクスチャ(列×行の窓、一部だけ点灯)。
+// glass 系は細かめ・暖/寒ミックス、石造系は小窓で暖色寄り。色マップ側は枠だけ薄く。
+let _winCache = null;
+function windowTextures(warm){
+  const W = 256, H = 256;
+  const colC = document.createElement('canvas'); colC.width = W; colC.height = H;
+  const emiC = document.createElement('canvas'); emiC.width = W; emiC.height = H;
+  const gc = colC.getContext('2d'), ge = emiC.getContext('2d');
+  gc.clearRect(0, 0, W, H); ge.fillStyle = '#000'; ge.fillRect(0, 0, W, H);
+  const r = mulberry32(warm ? 7321 : 4517);
+  const rows = 22, cols = 16, rh = H / rows, cw = W / cols;
+  for (let row = 0; row < rows; row++) {
+    const floorLit = r() < 0.4 ? 1.5 : 0.5;
+    for (let col = 0; col < cols; col++) {
+      const wx = col * cw + cw * 0.18, wy = row * rh + rh * 0.22;
+      const ww = cw * 0.64, wh = rh * 0.5;
+      // 枠(色マップ側): ごく薄いマリオン
+      gc.fillStyle = 'rgba(20,24,30,0.25)';
+      gc.fillRect(col * cw + 1, row * rh + 1, cw - 2, rh - 2);
+      if (r() < 0.12 * floorLit) {
+        const pal = warm ? ['#ffce8e', '#ffd9a6', '#f3c17a'] : ['#ffd79a', '#cfe0ef', '#e7d4b0'];
+        const c = pal[Math.floor(r() * pal.length)];
+        ge.fillStyle = c; ge.globalAlpha = 0.55 + r() * 0.4;
+        ge.fillRect(wx, wy, ww, wh); ge.globalAlpha = 1;
+      }
+    }
+  }
+  const map = new THREE.CanvasTexture(colC);
+  const emi = new THREE.CanvasTexture(emiC);
+  [map, emi].forEach(t => { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; });
+  return { map, emi };
+}
+function getWindowTex(warm){
+  if (!_winCache) _winCache = { warm: windowTextures(true), cool: windowTextures(false) };
+  return warm ? _winCache.warm : _winCache.cool;
+}
+
 // OSM の building:colour / building:material からマテリアルを作る(キャッシュ)。
-// glass 系は反射強め・金属感、brick/stone/concrete はマット。色は CSS 色を採用。
+// glass 系は反射強め・金属感＋寒色窓、brick/stone/concrete はマット＋暖色小窓。
+// 窓は emissive マップで「点き始め」を表現(薄暮で映える)。実寸 repeat で密度を出す。
 const _osmMatCache = new Map();
-function osmTagMaterial(colour, material){
-  const key = `${colour || ''}|${material || ''}`;
-  if (_osmMatCache.has(key)) return _osmMatCache.get(key);
+function osmTagMaterial(colour, material, h, area){
   const m = (material || '').toLowerCase();
   const isGlass = /glass|curtain|metal|steel|alumin/.test(m);
+  const key = `${colour || ''}|${m}|${isGlass ? 'g' : 's'}`;
+  if (_osmMatCache.has(key)) return _osmMatCache.get(key);
   let color;
   try { color = new THREE.Color(colour || (isGlass ? '#8fb0c8' : '#b8b0a4')); }
   catch (_) { color = new THREE.Color(isGlass ? '#8fb0c8' : '#b8b0a4'); }
+  const tex = getWindowTex(!isGlass); // 石造系は暖色窓、ガラスは寒色窓
+  // 実寸 repeat: 窓 1 枚 ~4m 相当。タイル数は面の想定サイズで決め打ち(遠景でも破綻しにくい値)。
+  const repU = 3, repV = 6;
+  const map = tex.map.clone(); map.needsUpdate = true; map.repeat.set(repU, repV);
+  const emi = tex.emi.clone(); emi.needsUpdate = true; emi.repeat.set(repU, repV);
   const mat = new THREE.MeshStandardMaterial({
-    color,
+    color, map,
+    emissive: 0xffffff, emissiveMap: emi, emissiveIntensity: isGlass ? 0.42 : 0.5,
     roughness: isGlass ? 0.18 : (/brick|stone/.test(m) ? 0.88 : 0.72),
     metalness: isGlass ? 0.72 : 0.08,
     envMapIntensity: isGlass ? 1.5 : 0.5,
-    emissive: 0x000000,
   });
   _osmMatCache.set(key, mat);
   return mat;
@@ -100,6 +143,7 @@ export async function buildBuildingsOsm(scene, river){
   const parapetTransforms = [];
   const hvacTransforms = [];
   const hvacColors = [];
+  const bundCopperCandidates = [];
   let excludedCount = 0;
   let skippedParents = 0;
   let drawnPlain = 0;
@@ -127,7 +171,7 @@ export async function buildBuildingsOsm(scene, river){
     const material = rec.material;
     if (colour || material) {
       taggedMatCount++;
-      const wallMat = osmTagMaterial(colour, material);
+      const wallMat = osmTagMaterial(colour, material, h, rec.__area || 0);
       return { roofMat: isBund ? bundRoofMat : ljzRoofMat, wallMat };
     }
     if (isBund) {
@@ -155,6 +199,7 @@ export async function buildBuildingsOsm(scene, river){
 
     const edges = getRiverEdgesAtZ(st.cz);
     const isBund = !!(edges && st.cx < edges[0]);
+    const distFromWestBank = isBund ? (edges[0] - st.cx) : Infinity;
 
     const h = estimateHeight(rec, st, isBund);
     if (h == null || h <= 0) continue;
@@ -183,6 +228,11 @@ export async function buildBuildingsOsm(scene, river){
           sz: Math.min(10, Math.sqrt(st.area) * 0.20), ry: -st.angle
         });
         hvacColors.push(0x9a9184);
+      }
+      // 外灘川沿いの緑青(銅)屋根・時計塔アクセント候補(旧 buildings.js から復活)
+      if (distFromWestBank < 260 && h >= 16 && h <= 52 && st.area >= 320 && st.area <= 4200
+          && st.spanX >= 16 && st.spanZ >= 16) {
+        bundCopperCandidates.push({ ...st, h });
       }
     } else if (h >= 75) {
       pushParapetEdges(poly, h, 1.8, 3.2, 8);
@@ -236,10 +286,56 @@ export async function buildBuildingsOsm(scene, river){
     scene.add(inst);
   }
 
+  buildBundCopperAccents(scene, bundCopperCandidates);
+
   return {
     totalRecords: data.length,
     drawnPlain, drawnParts,
     skippedParents, excludedCount,
-    overriddenCount, taggedMatCount
+    overriddenCount, taggedMatCount,
+    copperAccents: Math.min(6, bundCopperCandidates.length)
   };
+}
+
+// 外灘川沿いの緑青(銅)ピラミッド屋根・時計塔風アクセント(最大6棟)。旧 buildings.js 相当。
+function buildBundCopperAccents(scene, cands){
+  if (cands.length === 0) return;
+  const copperMat = new THREE.MeshStandardMaterial({ color: 0x4b8f7b, roughness: 0.42, metalness: 0.38, envMapIntensity: 0.9 });
+  const stoneAccentMat = new THREE.MeshStandardMaterial({ color: 0xd0c2a9, roughness: 0.78, metalness: 0.08 });
+  const clockFaceMat = new THREE.MeshStandardMaterial({ color: 0xf4dfb4, emissive: 0xffd17c, emissiveIntensity: 0.52, roughness: 0.5 });
+
+  cands.sort((a, b) => a.cz - b.cz);
+  const chosen = [];
+  for (const c of cands) {
+    if (chosen.every(o => Math.hypot(o.cx - c.cx, o.cz - c.cz) > 165)) {
+      chosen.push(c);
+      if (chosen.length >= 6) break;
+    }
+  }
+  chosen.forEach((b, i) => {
+    const g = new THREE.Group();
+    g.position.set(b.cx, b.h, b.cz); g.rotation.y = -b.angle;
+    const baseR = Math.min(11, Math.sqrt(b.area) * 0.24);
+    if (i === 1 || i === 4) {
+      const towerH = 18;
+      const shaft = new THREE.Mesh(new THREE.BoxGeometry(baseR * 1.15, towerH, baseR * 1.15), stoneAccentMat);
+      shaft.position.y = towerH * 0.5; g.add(shaft);
+      const faceGeo = new THREE.CircleGeometry(baseR * 0.34, 16);
+      const fd = baseR * 0.59;
+      [[0, 0, fd, 0], [0, 0, -fd, Math.PI], [fd, 0, 0, Math.PI / 2], [-fd, 0, 0, -Math.PI / 2]].forEach(([x, y, z, ry]) => {
+        const f = new THREE.Mesh(faceGeo, clockFaceMat);
+        f.position.set(x, towerH - 5.2, z); f.rotation.y = ry; g.add(f);
+      });
+      const cap = new THREE.Mesh(new THREE.ConeGeometry(baseR * 0.92, 13, 4), copperMat);
+      cap.position.y = towerH + 6.5; cap.rotation.y = Math.PI / 4; g.add(cap);
+    } else {
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(baseR * 1.55, 3.2, baseR * 1.55), stoneAccentMat);
+      plinth.position.y = 1.6; g.add(plinth);
+      const pyr = new THREE.Mesh(new THREE.ConeGeometry(baseR * 1.25, 16, 4), copperMat);
+      pyr.position.y = 3.2 + 8; pyr.rotation.y = Math.PI / 4; g.add(pyr);
+      const finial = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.7, 5.5, 6), copperMat);
+      finial.position.y = 3.2 + 16 + 2.5; g.add(finial);
+    }
+    scene.add(g);
+  });
 }
