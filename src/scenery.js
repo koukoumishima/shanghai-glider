@@ -4,6 +4,43 @@
 import * as THREE from 'three';
 import { mulberry32, rand, makeGlowColor } from './util.js';
 
+// 明珠環島: 東方明珠塔の足元を囲む円形の立体歩道橋(リング＋支柱＋暖色の縁ライト)。
+// center=[x,z] は塔の実座標。半径・高さは実物(直径約170m・高さ約6m)を参考に控えめに。
+export function buildPearlRing(scene, center){
+  const [cx, cz] = center;
+  const g = new THREE.Group();
+  g.position.set(cx, 0, cz);
+  const R = 62, deckY = 6.5, deckW = 7;
+  const deckMat = new THREE.MeshStandardMaterial({ color: 0x8a8f98, roughness: 0.7, metalness: 0.2, envMapIntensity: 0.6 });
+  // リングデッキ(平たいトーラス)
+  const deck = new THREE.Mesh(new THREE.TorusGeometry(R, deckW * 0.5, 8, 72), deckMat);
+  deck.rotation.x = Math.PI / 2; deck.position.y = deckY; deck.scale.y = 0.28; g.add(deck);
+  // 縁の暖色ライト(発光リング)
+  const ledMat = new THREE.MeshBasicMaterial({ color: makeGlowColor(0xffd79a, 1.4), toneMapped: false });
+  const led = new THREE.Mesh(new THREE.TorusGeometry(R + deckW * 0.5, 0.5, 6, 80), ledMat);
+  led.rotation.x = Math.PI / 2; led.position.y = deckY + 1.0; g.add(led);
+  // 支柱(放射状)
+  const colMat = new THREE.MeshStandardMaterial({ color: 0x6b7079, roughness: 0.6, metalness: 0.35 });
+  const colGeo = new THREE.CylinderGeometry(0.9, 1.1, deckY, 8);
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    const c = new THREE.Mesh(colGeo, colMat);
+    c.position.set(Math.cos(a) * R, deckY * 0.5, Math.sin(a) * R);
+    g.add(c);
+  }
+  // 塔へ渡る連絡ブリッジ 4 本(内側へ)
+  const brGeo = new THREE.BoxGeometry(deckW * 0.8, 0.8, R * 0.5);
+  for (let i = 0; i < 4; i++) {
+    const a = i * Math.PI / 2 + Math.PI / 4;
+    const br = new THREE.Mesh(brGeo, deckMat);
+    br.position.set(Math.cos(a) * R * 0.75, deckY, Math.sin(a) * R * 0.75);
+    br.rotation.y = -a;
+    g.add(br);
+  }
+  scene.add(g);
+  return g;
+}
+
 // 外灘の黄金ライトアップ遊歩道 & 東岸の公園緑地帯
 export function buildShorefront(scene, river){
   const { getRiverEdgesAtZ } = river;

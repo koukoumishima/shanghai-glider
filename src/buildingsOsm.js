@@ -288,6 +288,8 @@ export async function buildBuildingsOsm(scene, river){
   let drawnParts = 0;
   let overriddenCount = 0;
   let taggedMatCount = 0;
+  let roofShapes = 0;
+  const roofShapeGroups = [];   // {shape, cx, cz, radius, h, angle, colour}
 
   function pushParapetEdges(poly, h, thickness, pHeight, minLen = 8){
     const n = poly.length;
@@ -355,6 +357,20 @@ export async function buildBuildingsOsm(scene, river){
     // 壁が成立しなければ屋上ディテールも付けない(孤立パラペット防止)
     if (!queueExtruded(poly, 0, h, wallMat, roofMat)) continue;
     drawnPlain++;
+
+    // roof:shape があれば屋根形状を記録(後でまとめて生成)
+    const rshape = rec.roof && rec.roof.shape;
+    if (rshape && /pyramidal|dome|gabled|hipped|conical|onion/.test(rshape)
+        && st.spanX >= 8 && st.spanZ >= 8) {
+      roofShapeGroups.push({
+        shape: rshape, cx: st.cx, cz: st.cz,
+        radius: Math.min(st.spanX, st.spanZ) * 0.5,
+        h, angle: st.angle,
+        colour: rec.roof.colour || (rec.roof.material === 'copper' ? '#4b8f7b' : '#556070'),
+        roofHeight: rec.roof.height || null,
+      });
+      roofShapes++;
+    }
 
     // 屋上ディテール(既存 buildings.js と同等のルール)
     if (isBund) {
@@ -504,15 +520,43 @@ export async function buildBuildingsOsm(scene, river){
   }
 
   buildBundCopperAccents(scene, bundCopperCandidates);
+  buildRoofShapes(scene, roofShapeGroups);
 
   return {
     totalRecords: data.length,
     drawnPlain, drawnParts,
     skippedParents, excludedCount,
-    overriddenCount, taggedMatCount,
+    overriddenCount, taggedMatCount, roofShapes,
     copperAccents: Math.min(6, bundCopperCandidates.length),
     mergedMeshes
   };
+}
+
+// roof:shape 群をまとめて生成。pyramidal/conical→コーン, dome/onion→半球, gabled/hipped→簡易寄棟。
+function buildRoofShapes(scene, groups){
+  if (groups.length === 0) return;
+  for (const r of groups) {
+    let mat;
+    try { mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(r.colour), roughness: 0.7, metalness: 0.25, envMapIntensity: 0.7 }); }
+    catch (_) { mat = new THREE.MeshStandardMaterial({ color: 0x556070, roughness: 0.7, metalness: 0.25 }); }
+    const rh = r.roofHeight || Math.min(r.radius * 1.1, 18);
+    let mesh;
+    if (/dome|onion/.test(r.shape)) {
+      mesh = new THREE.Mesh(new THREE.SphereGeometry(r.radius, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.5), mat);
+      mesh.position.set(r.cx, r.h, r.cz);
+    } else if (/gabled|hipped/.test(r.shape)) {
+      // 簡易寄棟: 底面 2R 角錐を少し潰した四角錐
+      mesh = new THREE.Mesh(new THREE.ConeGeometry(r.radius * 1.05, rh, 4), mat);
+      mesh.position.set(r.cx, r.h + rh * 0.5, r.cz);
+      mesh.rotation.y = -r.angle + Math.PI / 4;
+    } else { // pyramidal / conical
+      const seg = /conical/.test(r.shape) ? 16 : 4;
+      mesh = new THREE.Mesh(new THREE.ConeGeometry(r.radius, rh, seg), mat);
+      mesh.position.set(r.cx, r.h + rh * 0.5, r.cz);
+      if (seg === 4) mesh.rotation.y = -r.angle + Math.PI / 4;
+    }
+    scene.add(mesh);
+  }
 }
 
 // 外灘川沿いの緑青(銅)ピラミッド屋根・時計塔風アクセント(最大6棟)。旧 buildings.js 相当。

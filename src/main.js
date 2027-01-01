@@ -7,8 +7,9 @@ import * as THREE from 'three';
 import { buildEnvironment, ACTIVE } from './environment.js';
 import { configureRenderer, initBloom, BLOOM_CFG } from './postfx.js';
 import { buildRiver } from './river.js';
-import { buildShorefront, buildBoats, buildDummyCity } from './scenery.js';
-import { buildRoads } from './roads.js';
+import { buildShorefront, buildBoats, buildDummyCity, buildPearlRing } from './scenery.js';
+import { buildRoadsOsm } from './roadsOsm.js';
+import { buildParks } from './parks.js';
 import { buildBuildingsOsm } from './buildingsOsm.js';
 import { buildLandmarks, SWFC_ROT_Y, LANDMARK_DEFS } from './landmarks.js';
 import { buildGlider } from './glider.js';
@@ -50,8 +51,9 @@ const river = await buildRiver(scene);
 const shorefrontInfo = buildShorefront(scene, river);
 const boats = buildBoats(scene);
 
-// ---- 道路 ------------------------------------------------------------------
-const roadInfo = await buildRoads(scene, river);
+// ---- 道路(OSM: highway種別/lanes/bridge) & 公園・緑地(OSM) ----------------
+const roadInfo = await buildRoadsOsm(scene, river);
+const parkInfo = await buildParks(scene, river);
 
 // ---- 一般ビル（Step 2-B-①: OSM タグ付き buildings_osm.json へ差し替え）----
 // ★ 外灘演出の後に実行(共有乱数 rand の消費順を維持)
@@ -61,6 +63,8 @@ const buildingInfo = await buildBuildingsOsm(scene, river);
 const dummyInfo = buildDummyCity(scene, river);
 // .glb があれば差し替え、無ければコードモデルへ自動フォールバック。
 const landmarkInfo = await buildLandmarks(scene, renderer);
+// 明珠環島(東方明珠塔の足元の円形歩道橋)
+buildPearlRing(scene, [LANDMARK_DEFS.pearl.x, LANDMARK_DEFS.pearl.z]);
 // 追加の外部建築(assets/models/extras.json。未配置なら何もしない)。
 const { buildExtraModels } = await import('./glbLoader.js');
 const extraCredits = await buildExtraModels(scene, renderer);
@@ -189,11 +193,16 @@ console.info('Shanghai Glider loaded:', {
   landmarkGlb: landmarkInfo.glb,
   landmarkCode: landmarkInfo.code,
   mergedBuildingMeshes: buildingInfo.mergedMeshes,
+  roofShapes: buildingInfo.roofShapes,
   dummyCityCount: dummyInfo.dummyCityCount,
   bundLightCount: shorefrontInfo.bundLightCount,
   boatCount: boats.length,
+  roadCount: roadInfo.roadCount,
+  roadBridges: roadInfo.bridgeCount,
   roadExcludedSubSegs: roadInfo.roadExcludedSubSegs,
   streetLampCount: roadInfo.streetLampCount,
+  parkCount: parkInfo.parkCount,
+  parkTrees: parkInfo.treeCount,
   swfcRotationDeg: Math.round(SWFC_ROT_Y * 180 / Math.PI),
   bloom: BLOOM_CFG
 });
