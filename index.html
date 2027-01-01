@@ -19,8 +19,8 @@ document.body.appendChild(renderer.domElement);
 scene.add(new THREE.HemisphereLight(0xfff2df,0x355070,1.4));
 const sun=new THREE.DirectionalLight(0xffe0b3,2);sun.position.set(-400,500,200);scene.add(sun);
 // 黄浦江
-const river=new THREE.Mesh(new THREE.PlaneGeometry(420,3000),new THREE.MeshStandardMaterial({color:0x2f6f9f,roughness:.15,metalness:.25}));
-river.rotation.x=-Math.PI/2;river.rotation.z=.18;river.position.set(40,-2,0);scene.add(river);
+const river=new THREE.Mesh(new THREE.PlaneGeometry(300,3000),new THREE.MeshStandardMaterial({color:0x2f6f9f,roughness:.15,metalness:.25}));
+river.rotation.x=-Math.PI/2;river.rotation.z=.32;river.position.set(-40,-2,0);scene.add(river);
 const groundMat=new THREE.MeshStandardMaterial({color:0x8a9a7b});
 for(const x of [-650,650]){const g=new THREE.Mesh(new THREE.PlaneGeometry(1100,3000),groundMat);g.rotation.x=-Math.PI/2;g.position.set(x,-3,0);scene.add(g);}
 // 建物（外灘側は低く、陸家嘴側は高く）
