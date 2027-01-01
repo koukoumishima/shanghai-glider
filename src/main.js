@@ -10,7 +10,7 @@ import { buildRiver } from './river.js';
 import { buildShorefront, buildBoats, buildDummyCity } from './scenery.js';
 import { buildRoads } from './roads.js';
 import { buildBuildingsOsm } from './buildingsOsm.js';
-import { buildLandmarks, SWFC_ROT_Y } from './landmarks.js';
+import { buildLandmarks, SWFC_ROT_Y, LANDMARK_DEFS } from './landmarks.js';
 import { buildGlider } from './glider.js';
 import { createControls } from './controls.js';
 import { updateBeacons } from './beacons.js';
@@ -25,6 +25,19 @@ document.body.appendChild(renderer.domElement);
 // Bloom（非同期。失敗時は null フォールバック）
 let composer = null;
 initBloom(renderer, scene, camera).then(c => { composer = c; });
+
+// 追加 .glb モデルのライセンス/作者表記をクレジット欄(#credit)へ追記する。
+// © OpenStreetMap contributors の下に小さく列挙(重複は除く)。
+function addModelCredits(credits){
+  const uniq = [...new Set((credits || []).filter(Boolean))];
+  if (uniq.length === 0) return;
+  const el = document.getElementById('credit');
+  if (!el) return;
+  const div = document.createElement('div');
+  div.style.cssText = 'margin-top:2px;opacity:.82;font-size:10px';
+  div.textContent = 'Models: ' + uniq.join(' / ');
+  el.appendChild(div);
+}
 
 // ---- 環境（空・霧・ライト・地面）------------------------------------------
 buildEnvironment(scene, renderer, ACTIVE);
@@ -46,7 +59,13 @@ const buildingInfo = await buildBuildingsOsm(scene, river);
 
 // ---- 遠景ダミー街区 & 4大ランドマーク -------------------------------------
 const dummyInfo = buildDummyCity(scene, river);
-buildLandmarks(scene);
+// .glb があれば差し替え、無ければコードモデルへ自動フォールバック。
+const landmarkInfo = await buildLandmarks(scene, renderer);
+// 追加の外部建築(assets/models/extras.json。未配置なら何もしない)。
+const { buildExtraModels } = await import('./glbLoader.js');
+const extraCredits = await buildExtraModels(scene, renderer);
+// 追加モデルのライセンス/作者表記をクレジット欄へ追記(CC BY 等)。
+addModelCredits([...landmarkInfo.credits, ...extraCredits]);
 
 // ---- グライダー ------------------------------------------------------------
 const glider = buildGlider(scene);
