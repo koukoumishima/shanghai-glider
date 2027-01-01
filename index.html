@@ -49,6 +49,68 @@ for(const b of buildings){
   const mesh=new THREE.Mesh(geo,b.h>90?glassMat:buildingMat);
   scene.add(mesh);
 }
+// 東方明珠塔
+{
+  const pearl=new THREE.Group();
+  const mat=new THREE.MeshStandardMaterial({color:0xc94f7c,roughness:.35,metalness:.2});
+  const colMat=new THREE.MeshStandardMaterial({color:0xd8cfc0,roughness:.6});
+  for(let i=0;i<3;i++){
+    const a=i*Math.PI*2/3;
+    const leg=new THREE.Mesh(new THREE.CylinderGeometry(4,6,120,8),colMat);
+    leg.position.set(Math.cos(a)*22,60,Math.sin(a)*22);
+    leg.rotation.z=Math.cos(a)*.32;leg.rotation.x=-Math.sin(a)*.32;pearl.add(leg);
+    const col=new THREE.Mesh(new THREE.CylinderGeometry(4.5,4.5,150,8),colMat);
+    col.position.set(Math.cos(a)*10,190,Math.sin(a)*10);pearl.add(col);
+  }
+  const lower=new THREE.Mesh(new THREE.SphereGeometry(25,28,20),mat);lower.position.y=112;pearl.add(lower);
+  const upper=new THREE.Mesh(new THREE.SphereGeometry(22.5,28,20),mat);upper.position.y=263;pearl.add(upper);
+  const top=new THREE.Mesh(new THREE.SphereGeometry(7,18,12),mat);top.position.y=351;pearl.add(top);
+  const antenna=new THREE.Mesh(new THREE.CylinderGeometry(.8,2.5,117,8),colMat);antenna.position.y=409;pearl.add(antenna);
+  pearl.position.set(285,0,180);scene.add(pearl);
+}
+// 上海中心大厦（ねじれ）
+{
+  const pts=[];const seg=48,levels=42;
+  for(let j=0;j<=levels;j++){
+    const t=j/levels,y=t*632,scale=1-.45*t,rot=t*2.094;
+    for(let i=0;i<seg;i++){
+      const a=i/seg*Math.PI*2;
+      const r=42*scale*(1+.16*Math.cos(a*3));
+      pts.push(new THREE.Vector3(Math.cos(a+rot)*r,y,Math.sin(a+rot)*r));
+    }
+  }
+  const idx=[];
+  for(let j=0;j<levels;j++)for(let i=0;i<seg;i++){
+    const a=j*seg+i,b=j*seg+(i+1)%seg,c=a+seg,d=b+seg;idx.push(a,c,b,b,c,d);
+  }
+  const geo=new THREE.BufferGeometry().setFromPoints(pts);geo.setIndex(idx);geo.computeVertexNormals();
+  const tower=new THREE.Mesh(geo,new THREE.MeshStandardMaterial({color:0x8fc3d9,roughness:.18,metalness:.55,transparent:true,opacity:.92}));
+  tower.position.set(560,0,-260);scene.add(tower);
+}
+// 環球金融中心（台形の穴は省略し刃状に）
+{
+  const shape=new THREE.Shape();
+  shape.moveTo(-34,0);shape.lineTo(34,0);shape.lineTo(10,492);shape.lineTo(-10,492);shape.closePath();
+  const hole=new THREE.Path();
+  hole.moveTo(-13,405);hole.lineTo(13,405);hole.lineTo(8,470);hole.lineTo(-8,470);hole.closePath();
+  shape.holes.push(hole);
+  const geo=new THREE.ExtrudeGeometry(shape,{depth:52,bevelEnabled:false});
+  const tower=new THREE.Mesh(geo,new THREE.MeshStandardMaterial({color:0x6f9fc0,roughness:.2,metalness:.5}));
+  tower.position.set(470,0,-120);scene.add(tower);
+}
+// 金茂大厦（段状）
+{
+  const group=new THREE.Group();
+  let w=54,y=0;
+  for(let i=0;i<13;i++){
+    const h=420/13;
+    const box=new THREE.Mesh(new THREE.BoxGeometry(w,h,w),new THREE.MeshStandardMaterial({color:0xc9b48a,roughness:.4,metalness:.35}));
+    box.position.y=y+h/2;group.add(box);y+=h;w*=.92;
+  }
+  const spire=new THREE.Mesh(new THREE.CylinderGeometry(.7,3,42,8),new THREE.MeshStandardMaterial({color:0xc9b48a}));
+  spire.position.y=441;group.add(spire);
+  group.position.set(405,0,-30);scene.add(group);
+}
 // グライダー
 const glider=new THREE.Group();
 const wing=new THREE.Mesh(new THREE.BoxGeometry(14,.25,1.8),new THREE.MeshStandardMaterial({color:0xffffff}));glider.add(wing);
