@@ -1664,10 +1664,15 @@ const DEAD_ZONE = 10;   // px
 const MAX_RADIUS = 110; // px
 const KNOB_MAX = 42;    // 表示上の最大移動量 px
 
-// 初期視点：手前の高層ビル(約 -299,-395,h250)が東方明珠塔の下球・脚元に重ならないよう
-// カメラをわずかに高く・北寄りへ。4大ランドマークと上海中心の上端は画面内に維持。
-let heading = 1.30, pitch = -0.025, speed = 36;
-let pos = new THREE.Vector3(-950, 360, 30);
+// 初期視点について:
+// 手前の実在高層ビル(約 -299,-395, h250)は東方明珠塔(-214,-453, h468)とカメラから
+// ほぼ一直線上にあり、西岸のどの視点からでも明珠塔の下部(脚・下球)の前を横切る。
+// h250 の近景ビルは h468 明珠塔の下球(約y112)より画面上で必ず高くなるため、
+// カメラの水平移動・回転だけでは下球・脚元の重なりを完全には解消できない(幾何的制約)。
+// ここではカメラを西・高めへ寄せ、重なりを最小化しつつ上部の球・アンテナを明確に抜けさせ、
+// 4大ランドマークの相互重複を避け、上海中心の上端・環球金融中心の斜め開口角(約120°)を維持する。
+let heading = 1.28, pitch = -0.02, speed = 36;
+let pos = new THREE.Vector3(-1030, 400, 50);
 
 let dragging = false, activePointerId = null;
 let anchorX = 0, anchorY = 0;
@@ -1755,11 +1760,11 @@ function animate(){
     const bm = beaconMeshes[i];
     const on = Math.sin(elapsed * 2.8 + bm.userData.phase) > 0.15;
     bm.material.color.copy(on ? makeGlowColor(0xff2c2c, 1.9) : new THREE.Color(0x3a1010));
-    // カメラから近いほど小さく（約90m以下で最大0.5倍まで縮小、遠方は等倍）
+    // カメラから近いほど小さく（約55m以下で最大0.35倍まで縮小、遠方は等倍）
     bm.getWorldPosition(beaconWorld);
     const d = camera.position.distanceTo(beaconWorld);
     const k = THREE.MathUtils.clamp((d - 55) / (260 - 55), 0, 1);
-    bm.scale.setScalar(bm.userData.baseScale * (0.5 + 0.5 * k));
+    bm.scale.setScalar(bm.userData.baseScale * (0.35 + 0.65 * k));
   }
 
   // 観光船・フェリーの往復航行
