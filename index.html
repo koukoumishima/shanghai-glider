@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>上海グライダー</title>
 <style>
-  html,body{margin:0;height:100%;overflow:hidden;background:#1b2546;font-family:sans-serif}
-  #hud{position:fixed;left:14px;top:12px;color:#fff;text-shadow:0 1px 8px rgba(0,0,0,.6);font-weight:700;pointer-events:none;user-select:none}
-  #hud small{display:block;font-weight:400;opacity:.9;margin-top:2px;font-size:12px}
+  html,body{margin:0;height:100%;overflow:hidden;background:#1b2546;font-family:sans-serif;touch-action:none}
+  #hud{position:fixed;left:14px;top:12px;color:#fff;text-shadow:0 1px 8px rgba(0,0,0,.62);font-weight:700;pointer-events:none;user-select:none;z-index:10}
+  #hud small{display:block;font-weight:400;opacity:.92;margin-top:2px;font-size:12px}
   #credit{
     position:fixed;right:12px;bottom:10px;
     padding:3px 8px;border-radius:5px;
@@ -16,14 +16,39 @@
     font-size:11px;line-height:1.3;
     text-shadow:0 1px 2px rgba(0,0,0,.5);
     backdrop-filter:blur(2px);
-    pointer-events:none;user-select:none
+    pointer-events:none;user-select:none;z-index:10
+  }
+  #stick{
+    position:fixed;left:0;top:0;width:104px;height:104px;
+    margin-left:-52px;margin-top:-52px;
+    border-radius:50%;
+    border:1.5px solid rgba(255,255,255,.34);
+    background:rgba(18,24,38,.20);
+    box-shadow:0 0 12px rgba(0,0,0,.18);
+    pointer-events:none;display:none;z-index:9
+  }
+  #stick-knob{
+    position:absolute;left:50%;top:50%;width:24px;height:24px;
+    margin-left:-12px;margin-top:-12px;
+    border-radius:50%;
+    background:rgba(255,255,255,.46);
+    border:1px solid rgba(255,255,255,.65);
+    box-shadow:0 1px 6px rgba(0,0,0,.25)
   }
 </style>
-<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}</script>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
 </head>
 <body>
-<div id="hud">上海グライダー<small>ドラッグで向きを変える</small></div>
+<div id="hud">上海グライダー<small>押したまま左右に引っ張ると旋回し続ける／上下で高度・矢印キーも可</small></div>
 <div id="credit">© OpenStreetMap contributors</div>
+<div id="stick"><div id="stick-knob"></div></div>
 <script type="module">
 import * as THREE from 'three';
 
@@ -42,18 +67,50 @@ const rand = mulberry32(20260401);
 // シーン・レンダラー・カメラ・トワイライト霧
 // =========================================================
 const scene = new THREE.Scene();
-const HORIZON_COLOR = 0xcf9b8c; // 赤みを抑えた上品なトワイライト水平線色
+const HORIZON_COLOR = 0xc99c92; // 急な境目を作らない滑らかな薄暮の水平線色
 scene.background = new THREE.Color(HORIZON_COLOR);
-scene.fog = new THREE.Fog(HORIZON_COLOR, 1100, 3600);
+scene.fog = new THREE.Fog(HORIZON_COLOR, 960, 3350);
 
 const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.5, 9500);
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 renderer.setSize(innerWidth, innerHeight);
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.04;
+renderer.toneMappingExposure = 1.12;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 document.body.appendChild(renderer.domElement);
+
+// Bloom（高しきい値・弱め。読み込み失敗時は通常 render へ自動フォールバック）
+const BLOOM_CFG = { threshold: 0.84, strength: 0.22, radius: 0.35 };
+let composer = null;
+async function initBloom(){
+  try {
+    const [{ EffectComposer }, { RenderPass }, { UnrealBloomPass }, { OutputPass }] = await Promise.all([
+      import('three/addons/postprocessing/EffectComposer.js'),
+      import('three/addons/postprocessing/RenderPass.js'),
+      import('three/addons/postprocessing/UnrealBloomPass.js'),
+      import('three/addons/postprocessing/OutputPass.js')
+    ]);
+    const comp = new EffectComposer(renderer);
+    comp.setPixelRatio(Math.min(devicePixelRatio, 2));
+    comp.setSize(innerWidth, innerHeight);
+    comp.addPass(new RenderPass(scene, camera));
+    const bloom = new UnrealBloomPass(
+      new THREE.Vector2(innerWidth, innerHeight),
+      BLOOM_CFG.strength,
+      BLOOM_CFG.radius,
+      BLOOM_CFG.threshold
+    );
+    comp.addPass(bloom);
+    comp.addPass(new OutputPass());
+    composer = comp;
+    console.info('Bloom enabled:', BLOOM_CFG);
+  } catch (err) {
+    composer = null;
+    console.warn('Bloom unavailable, falling back to standard renderer:', err);
+  }
+}
+initBloom();
 
 // =========================================================
 // 夕暮れ（薄暮）グラデーション空ドーム & PMREM環境マップ
@@ -66,10 +123,11 @@ const sunDir = new THREE.Vector3(-0.80, 0.13, 0.58).normalize();
     depthWrite: false,
     fog: false,
     uniforms: {
-      uTopColor: { value: new THREE.Color(0x1b2546) },
-      uMidColor: { value: new THREE.Color(0x4b4f73) },
-      uLowColor: { value: new THREE.Color(0x9e7b86) },
+      uTopColor: { value: new THREE.Color(0x1b2649) },
+      uMidColor: { value: new THREE.Color(0x4c5277) },
+      uLowColor: { value: new THREE.Color(0x9a7c8a) },
       uHorizonColor: { value: new THREE.Color(HORIZON_COLOR) },
+      uLowerBlend: { value: new THREE.Color(0x8a727a) },
       uSunDir: { value: sunDir }
     },
     vertexShader: `
@@ -84,6 +142,7 @@ const sunDir = new THREE.Vector3(-0.80, 0.13, 0.58).normalize();
       uniform vec3 uMidColor;
       uniform vec3 uLowColor;
       uniform vec3 uHorizonColor;
+      uniform vec3 uLowerBlend;
       uniform vec3 uSunDir;
       varying vec3 vWorldDir;
       void main() {
@@ -91,19 +150,18 @@ const sunDir = new THREE.Vector3(-0.80, 0.13, 0.58).normalize();
         float h = d.y;
         vec3 col;
         if (h >= 0.0) {
-          float t1 = smoothstep(0.0, 0.14, h);
-          float t2 = smoothstep(0.10, 0.42, h);
+          float t1 = smoothstep(0.0, 0.15, h);
+          float t2 = smoothstep(0.11, 0.44, h);
           float t3 = smoothstep(0.32, 0.90, h);
           col = mix(uHorizonColor, uLowColor, t1);
           col = mix(col, uMidColor, t2);
           col = mix(col, uTopColor, t3);
         } else {
-          // 地面水平線と完全に溶かすため下端を水平線色に統一
-          col = uHorizonColor;
+          col = mix(uHorizonColor, uLowerBlend, smoothstep(0.0, -0.35, h));
         }
         float sunAmt = max(dot(d, uSunDir), 0.0);
-        col += vec3(0.95, 0.68, 0.48) * pow(sunAmt, 9.0) * 0.24;
-        col += vec3(1.0, 0.88, 0.74) * pow(sunAmt, 84.0) * 0.55;
+        col += vec3(0.95, 0.70, 0.52) * pow(sunAmt, 9.0) * 0.22;
+        col += vec3(1.0, 0.88, 0.75) * pow(sunAmt, 84.0) * 0.48;
         gl_FragColor = vec4(col, 1.0);
       }
     `
@@ -111,29 +169,29 @@ const sunDir = new THREE.Vector3(-0.80, 0.13, 0.58).normalize();
   scene.add(new THREE.Mesh(skyGeo, skyMat));
 }
 
-// PMREM用・上品なトワイライト環境マップ
+// PMREM用・薄暮環境マップ
 {
   const c = document.createElement('canvas');
   c.width = 512; c.height = 256;
   const g = c.getContext('2d');
   const grad = g.createLinearGradient(0, 0, 0, 256);
-  grad.addColorStop(0.00, '#1c2648');
-  grad.addColorStop(0.28, '#4d5074');
-  grad.addColorStop(0.45, '#a17f89');
-  grad.addColorStop(0.50, '#d6a28f');
-  grad.addColorStop(0.56, '#74636d');
-  grad.addColorStop(0.72, '#3d434e');
-  grad.addColorStop(1.00, '#2a2f38');
+  grad.addColorStop(0.00, '#222d52');
+  grad.addColorStop(0.28, '#53577d');
+  grad.addColorStop(0.45, '#a0828f');
+  grad.addColorStop(0.50, '#d2a294');
+  grad.addColorStop(0.56, '#7c6b74');
+  grad.addColorStop(0.72, '#49505e');
+  grad.addColorStop(1.00, '#363c48');
   g.fillStyle = grad;
   g.fillRect(0, 0, 512, 256);
-  const sg = g.createRadialGradient(130, 120, 4, 130, 120, 92);
+  const sg = g.createRadialGradient(130, 120, 4, 130, 120, 96);
   sg.addColorStop(0.0, 'rgba(255,232,204,0.88)');
-  sg.addColorStop(0.3, 'rgba(235,176,136,0.42)');
+  sg.addColorStop(0.3, 'rgba(235,176,138,0.42)');
   sg.addColorStop(1.0, 'rgba(210,145,120,0.0)');
   g.fillStyle = sg;
   g.fillRect(0, 0, 512, 256);
-  const cg = g.createRadialGradient(365, 132, 6, 365, 132, 115);
-  cg.addColorStop(0.0, 'rgba(130,170,210,0.34)');
+  const cg = g.createRadialGradient(365, 132, 6, 365, 132, 120);
+  cg.addColorStop(0.0, 'rgba(138,176,216,0.40)');
   cg.addColorStop(1.0, 'rgba(90,120,160,0.0)');
   g.fillStyle = cg;
   g.fillRect(0, 0, 512, 256);
@@ -148,33 +206,61 @@ const sunDir = new THREE.Vector3(-0.80, 0.13, 0.58).normalize();
 }
 
 // =========================================================
-// ライティング
+// ライティング（影側の黒つぶれを防ぎ階調を残す）
 // =========================================================
-scene.add(new THREE.HemisphereLight(0xebd0c6, 0x3a4354, 1.05));
-const sunLight = new THREE.DirectionalLight(0xf6c59f, 1.75);
+scene.add(new THREE.HemisphereLight(0xf0d6cc, 0x4b5870, 1.38));
+const sunLight = new THREE.DirectionalLight(0xf7c9a3, 1.78);
 sunLight.position.copy(sunDir).multiplyScalar(1400);
 scene.add(sunLight);
-const fillLight = new THREE.DirectionalLight(0x7c93c4, 0.58);
-fillLight.position.set(700, 290, -560);
+const fillLight = new THREE.DirectionalLight(0x8fa8d8, 0.92);
+fillLight.position.set(760, 320, -560);
 scene.add(fillLight);
 
+// 擬似AO（建物最下部〜約16mをわずかに暗くして接地感を出す）
+function applyPseudoAO(mat, aoTop = 16.0, minShade = 0.64){
+  mat.onBeforeCompile = shader => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying float vAoWorldY;')
+      .replace(
+        '#include <worldpos_vertex>',
+        '#include <worldpos_vertex>\nvAoWorldY = (modelMatrix * vec4(transformed, 1.0)).y;'
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vAoWorldY;')
+      .replace(
+        '#include <opaque_fragment>',
+        `#include <opaque_fragment>
+        gl_FragColor.rgb *= mix(${minShade.toFixed(2)}, 1.0, smoothstep(0.0, ${aoTop.toFixed(1)}, vAoWorldY));`
+      );
+  };
+  mat.customProgramCacheKey = () => `shanghai-ao-${aoTop}-${minShade}`;
+  return mat;
+}
+
+// 高輝度ドット用ヘルパー（Bloomが控えめににじむ）
+function makeGlowColor(hex, intensity = 1.6){
+  const c = new THREE.Color(hex);
+  c.multiplyScalar(intensity);
+  return c;
+}
+
 // =========================================================
-// 地面（明るめアスファルト〜スレートグレー・円形で角を消去）
+// 地面（水平線へ滑らかに溶けるスレートグレー・円形）
 // =========================================================
 function makeGroundTexture(){
   const c = document.createElement('canvas');
   c.width = 256; c.height = 256;
   const g = c.getContext('2d');
-  g.fillStyle = '#4a5059';
+  g.fillStyle = '#535862';
   g.fillRect(0, 0, 256, 256);
   const gr = mulberry32(91);
   for (let i = 0; i < 650; i++) {
     const x = gr() * 256, y = gr() * 256, s = 2 + gr() * 16;
-    const v = 64 + Math.floor(gr() * 26);
+    const v = 72 + Math.floor(gr() * 28);
     g.fillStyle = `rgba(${v},${v + 3},${v + 7},0.22)`;
     g.fillRect(x, y, s, s);
   }
-  g.strokeStyle = 'rgba(98,105,118,0.22)';
+  g.strokeStyle = 'rgba(110,116,128,0.22)';
   g.lineWidth = 1;
   for (let p = 0; p < 256; p += 32) {
     g.beginPath(); g.moveTo(p, 0); g.lineTo(p, 256); g.stroke();
@@ -191,7 +277,7 @@ function makeGroundTexture(){
     map: makeGroundTexture(),
     roughness: 0.92,
     metalness: 0.04,
-    envMapIntensity: 0.35
+    envMapIntensity: 0.42
   });
   const ground = new THREE.Mesh(new THREE.CircleGeometry(9000, 48), gMat);
   ground.rotation.x = -Math.PI / 2;
@@ -200,7 +286,7 @@ function makeGroundTexture(){
 }
 
 // =========================================================
-// 黄浦江（深い青緑〜ダークブルー＋高精細さざ波のきらめき）
+// 黄浦江（さざ波＋縦方向の都市反射の揺らぎ）
 // =========================================================
 function makeWaterBumpTexture(){
   const c = document.createElement('canvas');
@@ -217,7 +303,6 @@ function makeWaterBumpTexture(){
     g.fillRect(x, y, w, h);
     if (x + w > 512) g.fillRect(x - 512, y, w, h);
   }
-  // 細かなきらめき用の短いうねり
   for (let i = 0; i < 900; i++) {
     const x = wr() * 512, y = wr() * 512;
     const w = 4 + wr() * 14, h = 0.8 + wr() * 1.4;
@@ -230,16 +315,48 @@ function makeWaterBumpTexture(){
   t.repeat.set(1 / 120, 1 / 120);
   return t;
 }
+function makeWaterShimmerTexture(){
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = 512;
+  const g = c.getContext('2d');
+  g.fillStyle = '#000';
+  g.fillRect(0, 0, 512, 512);
+  const sr = mulberry32(405);
+  // 岸沿いらしい細長い縦方向の光の揺らぎ（暖色〜淡い青白）
+  for (let i = 0; i < 260; i++) {
+    const x = sr() * 512;
+    const y = sr() * 512;
+    const w = 1.2 + sr() * 3.2;
+    const h = 18 + sr() * 75;
+    const col = sr() < 0.62 ? '255,205,135' : '170,212,248';
+    const grad = g.createLinearGradient(x, y, x, y + h);
+    grad.addColorStop(0.0, `rgba(${col},0)`);
+    grad.addColorStop(0.5, `rgba(${col},${0.16 + sr() * 0.22})`);
+    grad.addColorStop(1.0, `rgba(${col},0)`);
+    g.fillStyle = grad;
+    g.fillRect(x, y, w, h);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(1 / 210, 1 / 240);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
 const waterBump = makeWaterBumpTexture();
+const waterShimmer = makeWaterShimmerTexture();
 const waterMat = new THREE.MeshPhysicalMaterial({
-  color: 0x163b4e,
+  color: 0x193f54,
   roughness: 0.11,
   metalness: 0.62,
   clearcoat: 0.92,
   clearcoatRoughness: 0.09,
   bumpMap: waterBump,
   bumpScale: 0.68,
-  envMapIntensity: 1.78
+  emissive: 0xffffff,
+  emissiveMap: waterShimmer,
+  emissiveIntensity: 0.34,
+  envMapIntensity: 1.75
 });
 
 const riverPolys = await (await fetch('river.json')).json();
@@ -305,7 +422,179 @@ function getRiverEdgesAtZ(cz){
 }
 
 // =========================================================
-// 道路（幅のあるリボンメッシュ1つに結合 + 川横断除外 + 街灯）
+// 外灘（西岸）黄金ライトアップ遊歩道 & 東岸の公園緑地帯
+// =========================================================
+let bundLightCount = 0;
+{
+  const stripPos = [];
+  const bundLamps = [];
+  const parkPos = [];
+  const treeCoords = [];
+  const samples = [];
+
+  for (let z = -1050; z <= 750; z += 22) {
+    const e = getRiverEdgesAtZ(z);
+    if (!e) continue;
+    samples.push({ z, west: e[0], east: e[1] });
+  }
+
+  for (let i = 0; i < samples.length - 1; i++) {
+    const a = samples[i], b = samples[i + 1];
+    // 西岸（外灘）黄金色の護岸ライン（細い発光ストリップ）
+    const wA = a.west - 3.0, wB = b.west - 3.0;
+    const dx = wB - wA, dz = b.z - a.z;
+    const l = Math.hypot(dx, dz) || 1;
+    const nx = -dz / l, nz = dx / l;
+    const hw = 1.6, ly = 1.3;
+    stripPos.push(
+      wA + nx * hw, ly, a.z + nz * hw,
+      wB + nx * hw, ly, b.z + nz * hw,
+      wB - nx * hw, ly, b.z - nz * hw,
+      wA + nx * hw, ly, a.z + nz * hw,
+      wB - nx * hw, ly, b.z - nz * hw,
+      wA - nx * hw, ly, a.z - nz * hw
+    );
+    if (i % 1 === 0) bundLamps.push([a.west - 8.5, a.z]);
+
+    // 東岸（陸家嘴）の落ち着いた暗緑色の緑地帯・公園ベース
+    if (a.z >= -760 && a.z <= 520) {
+      const eA0 = a.east + 1.5, eA1 = a.east + 36.0;
+      const eB0 = b.east + 1.5, eB1 = b.east + 36.0;
+      const py = -1.35;
+      parkPos.push(
+        eA0, py, a.z, eB0, py, b.z, eB1, py, b.z,
+        eA0, py, a.z, eB1, py, b.z, eA1, py, a.z
+      );
+      if (i % 2 === 0 && rand() < 0.85) {
+        treeCoords.push([a.east + 10 + rand() * 20, a.z + (rand() - 0.5) * 14, 3.2 + rand() * 2.8]);
+      }
+    }
+  }
+
+  // 外灘護岸の黄金ストリップ
+  if (stripPos.length > 0) {
+    const sGeo = new THREE.BufferGeometry();
+    sGeo.setAttribute('position', new THREE.Float32BufferAttribute(stripPos, 3));
+    sGeo.computeVertexNormals();
+    const sMat = new THREE.MeshBasicMaterial({
+      color: makeGlowColor(0xffc768, 1.55),
+      side: THREE.DoubleSide,
+      toneMapped: false
+    });
+    scene.add(new THREE.Mesh(sGeo, sMat));
+  }
+  // 外灘遊歩道の暖色ライト点列
+  if (bundLamps.length > 0) {
+    const bGeo = new THREE.SphereGeometry(1.15, 6, 5);
+    const bMat = new THREE.MeshBasicMaterial({
+      color: makeGlowColor(0xffd07f, 1.75),
+      toneMapped: false
+    });
+    const inst = new THREE.InstancedMesh(bGeo, bMat, bundLamps.length);
+    const d = new THREE.Object3D();
+    bundLamps.forEach(([x, z], i) => {
+      d.position.set(x, 4.4, z);
+      d.updateMatrix();
+      inst.setMatrixAt(i, d.matrix);
+    });
+    inst.instanceMatrix.needsUpdate = true;
+    scene.add(inst);
+    bundLightCount = bundLamps.length;
+  }
+  // 東岸の公園緑地帯 & 小さな木群
+  if (parkPos.length > 0) {
+    const pGeo = new THREE.BufferGeometry();
+    pGeo.setAttribute('position', new THREE.Float32BufferAttribute(parkPos, 3));
+    pGeo.computeVertexNormals();
+    const pMat = new THREE.MeshStandardMaterial({
+      color: 0x263c33, roughness: 0.95, metalness: 0.02, envMapIntensity: 0.25, side: THREE.DoubleSide
+    });
+    scene.add(new THREE.Mesh(pGeo, pMat));
+  }
+  if (treeCoords.length > 0) {
+    const tGeo = new THREE.SphereGeometry(1, 7, 5);
+    const tMat = new THREE.MeshStandardMaterial({ color: 0x21362c, roughness: 0.95, metalness: 0.0 });
+    const inst = new THREE.InstancedMesh(tGeo, tMat, treeCoords.length);
+    const d = new THREE.Object3D();
+    treeCoords.forEach(([x, z, r], i) => {
+      d.position.set(x, r * 0.55, z);
+      d.scale.set(r, r * 0.72, r);
+      d.updateMatrix();
+      inst.setMatrixAt(i, d.matrix);
+    });
+    inst.instanceMatrix.needsUpdate = true;
+    scene.add(inst);
+  }
+}
+
+// =========================================================
+// 黄浦江の観光船・フェリー（5隻が中心線をゆっくり往復）
+// =========================================================
+const riverCenterline = [];
+for (let z = -900; z <= 900; z += 75) {
+  const e = getRiverEdgesAtZ(z);
+  if (e) riverCenterline.push(new THREE.Vector3((e[0] + e[1]) * 0.5, 0.2, z));
+}
+const riverCurve = new THREE.CatmullRomCurve3(riverCenterline);
+const boats = [];
+const BOAT_COUNT = 5;
+{
+  const hullMat = new THREE.MeshStandardMaterial({ color: 0x1c2530, roughness: 0.65, metalness: 0.25 });
+  const deckMat = new THREE.MeshStandardMaterial({ color: 0xd8dce2, roughness: 0.55, metalness: 0.1 });
+  const winGlowMat = new THREE.MeshBasicMaterial({ color: makeGlowColor(0xffd796, 1.55), toneMapped: false });
+  const wakeMat = new THREE.MeshBasicMaterial({ color: 0x9ec0d8, transparent: true, opacity: 0.20, depthWrite: false });
+  const navRedMat = new THREE.MeshBasicMaterial({ color: makeGlowColor(0xff4242, 1.6), toneMapped: false });
+  const navGrnMat = new THREE.MeshBasicMaterial({ color: makeGlowColor(0x52ffa0, 1.4), toneMapped: false });
+
+  for (let i = 0; i < BOAT_COUNT; i++) {
+    const bg = new THREE.Group();
+    const scale = 0.85 + (i % 3) * 0.18;
+
+    const hull = new THREE.Mesh(new THREE.BoxGeometry(5.6, 2.2, 21), hullMat);
+    hull.position.y = 0.6;
+    bg.add(hull);
+    const bow = new THREE.Mesh(new THREE.ConeGeometry(3.2, 5.2, 4), hullMat);
+    bow.rotation.x = Math.PI / 2;
+    bow.rotation.y = Math.PI / 4;
+    bow.position.set(0, 0.6, 12.6);
+    bg.add(bow);
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(4.4, 2.4, 15.5), deckMat);
+    deck.position.set(0, 2.8, -0.5);
+    bg.add(deck);
+    // 明るい暖色窓のシルエット帯
+    const winBand = new THREE.Mesh(new THREE.BoxGeometry(4.56, 0.9, 13.8), winGlowMat);
+    winBand.position.set(0, 2.9, -0.5);
+    bg.add(winBand);
+    const upperBand = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.7, 9.2), winGlowMat);
+    upperBand.position.set(0, 4.4, -0.8);
+    bg.add(upperBand);
+    // 航行灯
+    const lRed = new THREE.Mesh(new THREE.SphereGeometry(0.42, 6, 5), navRedMat);
+    lRed.position.set(-2.7, 2.2, 9.2);
+    bg.add(lRed);
+    const lGrn = new THREE.Mesh(new THREE.SphereGeometry(0.42, 6, 5), navGrnMat);
+    lGrn.position.set(2.7, 2.2, 9.2);
+    bg.add(lGrn);
+    // 薄い航跡
+    const wake = new THREE.Mesh(new THREE.PlaneGeometry(8.2, 34), wakeMat);
+    wake.rotation.x = -Math.PI / 2;
+    wake.position.set(0, -0.75, -24);
+    bg.add(wake);
+
+    bg.scale.setScalar(scale);
+    scene.add(bg);
+    boats.push({
+      mesh: bg,
+      t: 0.10 + (i / BOAT_COUNT) * 0.80,
+      dir: i % 2 === 0 ? 1 : -1,
+      speed: 0.011 + (i % 3) * 0.003,
+      laneOffset: (i % 2 === 0 ? -1 : 1) * (35 + (i % 3) * 18)
+    });
+  }
+}
+
+// =========================================================
+// 道路（幅のあるリボンメッシュ + 川横断除外 + 街灯）
 // =========================================================
 const roads = [
   ...(await (await fetch('roads0.json')).json()),
@@ -318,7 +607,7 @@ let streetLampCount = 0;
 {
   const positions = [];
   const lampCandidates = [];
-  const ROAD_Y = -1.75; // 地面(-3)より上でチラつき防止、川面(-1)より下で水面に食い込まない
+  const ROAD_Y = -1.75;
 
   for (const pts of roads) {
     if (pts.length < 2) continue;
@@ -328,61 +617,39 @@ let streetLampCount = 0;
       totalLen += l;
       if (l > maxSegLen) maxSegLen = l;
     }
-    // 座標のみなので延長・単一長で幹線／中通り／一般道の幅を推定
     const isArterial = totalLen >= 500 || maxSegLen >= 140;
     const width = totalLen >= 1200 ? 12.0 : isArterial ? 10.2 : totalLen >= 180 ? 7.0 : 4.8;
     const halfW = width * 0.5;
 
     let lampDistAccum = 0;
     for (let i = 0; i < pts.length - 1; i++) {
-      const [x1, z1] = pts[i];
-      const [x2, z2] = pts[i + 1];
+      const [x1, z1] = pts[i], [x2, z2] = pts[i + 1];
       const segLen = Math.hypot(x2 - x1, z2 - z1);
       if (segLen < 0.2) continue;
-      const nx = -(z2 - z1) / segLen;
-      const nz = (x2 - x1) / segLen;
-
+      const nx = -(z2 - z1) / segLen, nz = (x2 - x1) / segLen;
       const steps = Math.max(1, Math.ceil(segLen / 25));
+
       for (let s = 0; s < steps; s++) {
-        const t0 = s / steps;
-        const t1 = (s + 1) / steps;
-        const ax = x1 + (x2 - x1) * t0;
-        const az = z1 + (z2 - z1) * t0;
-        const bx = x1 + (x2 - x1) * t1;
-        const bz = z1 + (z2 - z1) * t1;
-        const mx = (ax + bx) * 0.5;
-        const mz = (az + bz) * 0.5;
+        const t0 = s / steps, t1 = (s + 1) / steps;
+        const ax = x1 + (x2 - x1) * t0, az = z1 + (z2 - z1) * t0;
+        const bx = x1 + (x2 - x1) * t1, bz = z1 + (z2 - z1) * t1;
+        const mx = (ax + bx) * 0.5, mz = (az + bz) * 0.5;
+        if (isPointInRiver(mx, mz)) { roadExcludedSubSegs++; continue; }
 
-        if (isPointInRiver(mx, mz)) {
-          roadExcludedSubSegs++;
-          continue;
-        }
-
-        const axL = ax + nx * halfW, azL = az + nz * halfW;
-        const axR = ax - nx * halfW, azR = az - nz * halfW;
-        const bxL = bx + nx * halfW, bzL = bz + nz * halfW;
-        const bxR = bx - nx * halfW, bzR = bz - nz * halfW;
-
-        // 2三角形（上向き法線）
         positions.push(
-          axL, ROAD_Y, azL,
-          bxL, ROAD_Y, bzL,
-          bxR, ROAD_Y, bzR,
-          axL, ROAD_Y, azL,
-          bxR, ROAD_Y, bzR,
-          axR, ROAD_Y, azR
+          ax + nx * halfW, ROAD_Y, az + nz * halfW,
+          bx + nx * halfW, ROAD_Y, bz + nz * halfW,
+          bx - nx * halfW, ROAD_Y, bz - nz * halfW,
+          ax + nx * halfW, ROAD_Y, az + nz * halfW,
+          bx - nx * halfW, ROAD_Y, bz - nz * halfW,
+          ax - nx * halfW, ROAD_Y, az - nz * halfW
         );
 
-        // 街灯候補（幹線・川沿いの道路上）
-        const subLen = segLen / steps;
-        lampDistAccum += subLen;
+        lampDistAccum += segLen / steps;
         if (lampDistAccum >= 78 && Math.abs(mx) < 1650 && Math.abs(mz) < 1350) {
-          let isNearRiver = false;
           const re = getRiverEdgesAtZ(mz);
-          if (re && ((mx < re[0] && re[0] - mx < 160) || (mx > re[1] && mx - re[1] < 160))) {
-            isNearRiver = true;
-          }
-          if (isArterial || isNearRiver) {
+          const nearRiver = !!(re && ((mx < re[0] && re[0] - mx < 160) || (mx > re[1] && mx - re[1] < 160)));
+          if (isArterial || nearRiver) {
             lampDistAccum = 0;
             const side = (lampCandidates.length % 2 === 0) ? 1 : -1;
             lampCandidates.push([mx + nx * side * (halfW + 1.2), mz + nz * side * (halfW + 1.2)]);
@@ -395,26 +662,20 @@ let streetLampCount = 0;
   const roadGeo = new THREE.BufferGeometry();
   roadGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   roadGeo.computeVertexNormals();
-  const roadMat = new THREE.MeshStandardMaterial({
-    color: 0x30343c,
-    roughness: 0.91,
-    metalness: 0.06,
-    envMapIntensity: 0.3
-  });
-  scene.add(new THREE.Mesh(roadGeo, roadMat));
+  scene.add(new THREE.Mesh(roadGeo, new THREE.MeshStandardMaterial({
+    color: 0x353942, roughness: 0.90, metalness: 0.06, envMapIntensity: 0.32
+  })));
 
-  // 街灯の光（控えめな暖色の発光点・最大1000個）
   const MAX_LAMPS = 1000;
   const stride = Math.max(1, Math.ceil(lampCandidates.length / MAX_LAMPS));
   const finalLamps = lampCandidates.filter((_, i) => i % stride === 0);
   if (finalLamps.length > 0) {
     const lGeo = new THREE.SphereGeometry(1.05, 6, 5);
-    const lMat = new THREE.MeshBasicMaterial({ color: 0xffd29a });
+    const lMat = new THREE.MeshBasicMaterial({ color: makeGlowColor(0xffd29a, 1.65), toneMapped: false });
     const lInst = new THREE.InstancedMesh(lGeo, lMat, finalLamps.length);
     const dummy = new THREE.Object3D();
     finalLamps.forEach(([lx, lz], i) => {
       dummy.position.set(lx, 5.2, lz);
-      dummy.scale.setScalar(1.0);
       dummy.updateMatrix();
       lInst.setMatrixAt(i, dummy.matrix);
     });
@@ -425,7 +686,7 @@ let streetLampCount = 0;
 }
 
 // =========================================================
-// 高精細・実寸オフィステクスチャ生成（ドット感を解消）
+// 高精細・実寸オフィステクスチャ生成（＋擬似AO）
 // =========================================================
 function makeBundFacadeMaterial(baseHex, trimHex, litChance, emissiveInt, seed){
   const W = 512, H = 512;
@@ -440,7 +701,6 @@ function makeBundFacadeMaterial(baseHex, trimHex, litChance, emissiveInt, seed){
   ge.fillStyle = '#000';
   ge.fillRect(0, 0, W, H);
 
-  // 石材の繊細な陰影ノイズ
   for (let i = 0; i < 650; i++) {
     gc.fillStyle = r() > 0.5 ? 'rgba(255,248,236,0.05)' : 'rgba(24,20,16,0.05)';
     gc.fillRect(r() * W, r() * H, 10 + r() * 34, 4 + r() * 12);
@@ -450,43 +710,38 @@ function makeBundFacadeMaterial(baseHex, trimHex, litChance, emissiveInt, seed){
   const rh = H / rows, cw = W / cols;
   for (let row = 0; row < rows; row++) {
     const ry = row * rh;
-    // 水平コーニス（細い蛇腹）
     gc.fillStyle = trimHex;
     gc.fillRect(0, ry, W, 3);
     gc.fillStyle = 'rgba(0,0,0,0.16)';
     gc.fillRect(0, ry + 3, W, 2);
-    // 軒下にごく淡い石造ライトアップ風のグラデーション
-    if (row % 5 === 0) {
-      const lg = gc.createLinearGradient(0, ry, 0, ry + rh * 0.5);
-      lg.addColorStop(0, 'rgba(255,226,184,0.14)');
-      lg.addColorStop(1, 'rgba(255,226,184,0.0)');
+    // 外灘らしい暖色ライトアップ風の淡いグラデーション
+    const isUplitBand = (row % 5 === 0) || (row % 5 === 4);
+    if (isUplitBand) {
+      const lg = gc.createLinearGradient(0, ry, 0, ry + rh);
+      lg.addColorStop(0, 'rgba(255,214,142,0.16)');
+      lg.addColorStop(1, 'rgba(255,214,142,0.02)');
       gc.fillStyle = lg;
-      gc.fillRect(0, ry, W, rh * 0.5);
+      gc.fillRect(0, ry, W, rh);
+      ge.fillStyle = 'rgba(190,130,68,0.16)';
+      ge.fillRect(0, ry, W, rh * 0.45);
     }
 
     for (let col = 0; col < cols; col++) {
       const cx = col * cw;
-      const wx = cx + cw * 0.28;
-      const wy = ry + rh * 0.22;
-      const ww = cw * 0.44;
-      const wh = rh * 0.56;
-
+      const wx = cx + cw * 0.28, wy = ry + rh * 0.22;
+      const ww = cw * 0.44, wh = rh * 0.56;
       gc.fillStyle = trimHex;
       gc.fillRect(wx - 1.5, wy - 1.5, ww + 3, wh + 3);
-
-      const lit = r() < litChance;
-      if (lit) {
+      if (r() < litChance) {
         const pal = ['#e6c592', '#f2d9ad', '#d9e0e5', '#dfb780'];
         const wc = pal[Math.floor(r() * pal.length)];
-        gc.fillStyle = wc;
-        ge.fillStyle = wc;
+        gc.fillStyle = wc; ge.fillStyle = wc;
         ge.fillRect(wx, wy, ww, wh);
       } else {
-        const d = 24 + Math.floor(r() * 14);
+        const d = 28 + Math.floor(r() * 14);
         gc.fillStyle = `rgb(${d},${d + 6},${d + 16})`;
       }
       gc.fillRect(wx, wy, ww, wh);
-      // 細い縦桟
       gc.fillStyle = 'rgba(30,26,22,0.5)';
       gc.fillRect(wx + ww * 0.5 - 0.5, wy, 1, wh);
     }
@@ -500,15 +755,10 @@ function makeBundFacadeMaterial(baseHex, trimHex, litChance, emissiveInt, seed){
     t.colorSpace = THREE.SRGBColorSpace;
   });
 
-  return new THREE.MeshStandardMaterial({
-    map,
-    emissive: 0xffffff,
-    emissiveMap: emi,
-    emissiveIntensity: emissiveInt,
-    roughness: 0.78,
-    metalness: 0.08,
-    envMapIntensity: 0.55
-  });
+  return applyPseudoAO(new THREE.MeshStandardMaterial({
+    map, emissive: 0xffffff, emissiveMap: emi, emissiveIntensity: emissiveInt,
+    roughness: 0.76, metalness: 0.08, envMapIntensity: 0.58
+  }), 15.0, 0.68);
 }
 
 function makeGlassCurtainMaterial(baseRGB, mullionHex, litChance, seed, tileW, tileH, opts = {}){
@@ -528,64 +778,55 @@ function makeGlassCurtainMaterial(baseRGB, mullionHex, litChance, seed, tileW, t
   gr.fillStyle = '#242424';
   gr.fillRect(0, 0, W, H);
 
-  const rows = opts.rows || 16;
-  const cols = opts.cols || 20;
+  const rows = opts.rows || 16, cols = opts.cols || 20;
   const rh = H / rows, cw = W / cols;
   const horizontalOnly = !!opts.horizontalDominant;
 
   for (let row = 0; row < rows; row++) {
     const ry = row * rh;
-    // フロア単位の点灯率・明暗差（現実のオフィスビルらしく「点いている階・暗い階」を作る）
     const floorLitFactor = r() < 0.34 ? 1.8 : r() < 0.65 ? 0.55 : 0.12;
     const floorShift = (r() - 0.5) * 14;
     const isMechFloor = opts.mechEvery && row > 0 && row % opts.mechEvery === 0;
 
     let col = 0;
     while (col < cols) {
-      // オフィス区画風に 1〜3 マスまとめて細長く灯す
       const runLen = Math.min(cols - col, r() < 0.45 ? 1 : r() < 0.8 ? 2 : 3);
       const isLit = !isMechFloor && (r() < litChance * floorLitFactor);
-      const cx = col * cw;
-      const runW = runLen * cw;
-
+      const cx = col * cw, runW = runLen * cw;
       for (let k = 0; k < runLen; k++) {
         const px = (col + k) * cw;
         const shift = floorShift + (r() - 0.5) * 12;
-        const cr = Math.max(8, Math.min(255, Math.round(baseRGB[0] + shift - (isMechFloor ? 14 : 0))));
-        const cg = Math.max(8, Math.min(255, Math.round(baseRGB[1] + shift - (isMechFloor ? 12 : 0))));
-        const cb = Math.max(8, Math.min(255, Math.round(baseRGB[2] + shift + 4 - (isMechFloor ? 10 : 0))));
+        const cr = Math.max(12, Math.min(255, Math.round(baseRGB[0] + shift - (isMechFloor ? 12 : 0))));
+        const cg = Math.max(14, Math.min(255, Math.round(baseRGB[1] + shift - (isMechFloor ? 10 : 0))));
+        const cb = Math.max(18, Math.min(255, Math.round(baseRGB[2] + shift + 5 - (isMechFloor ? 8 : 0))));
         gc.fillStyle = `rgb(${cr},${cg},${cb})`;
         gc.fillRect(px, ry + 1, cw, rh - 3);
-        const rv = isMechFloor ? 110 : 20 + Math.floor(r() * 30);
+        const rv = isMechFloor ? 108 : 22 + Math.floor(r() * 30);
         gr.fillStyle = `rgb(${rv},${rv},${rv})`;
         gr.fillRect(px, ry + 1, cw, rh - 3);
       }
-
       if (isLit) {
         const pal = ['#e9c993', '#f2e2c4', '#dce4ec', '#e5ba7d', '#eed3a6'];
         const wc = pal[Math.floor(r() * pal.length)];
         const alpha = 0.45 + r() * 0.42;
-        // 細長いオフィス窓帯のみ控えめに点灯
         gc.save(); gc.globalAlpha = alpha; gc.fillStyle = wc;
         gc.fillRect(cx + 1.5, ry + rh * 0.30, runW - 3, rh * 0.38);
         gc.restore();
-        ge.save(); ge.globalAlpha = alpha * 0.92; ge.fillStyle = wc;
+        ge.save(); ge.globalAlpha = alpha * 0.90; ge.fillStyle = wc;
         ge.fillRect(cx + 1.5, ry + rh * 0.30, runW - 3, rh * 0.38);
         ge.restore();
       }
       col += runLen;
     }
-
-    // 水平フロア帯（スパンドレル）
     gc.fillStyle = mullionHex;
     gc.fillRect(0, ry + rh - (isMechFloor ? 6 : 4), W, isMechFloor ? 6 : 4);
     gr.fillStyle = '#8b8b8b';
     gr.fillRect(0, ry + rh - 4, W, 4);
   }
-  // 縦マリオン（SWFCなどは極細にして水平帯を主役に）
+
   gc.fillStyle = mullionHex;
   gc.save();
-  gc.globalAlpha = horizontalOnly ? 0.35 : 0.78;
+  gc.globalAlpha = horizontalOnly ? 0.36 : 0.76;
   gr.fillStyle = '#787878';
   for (let col = 0; col < cols; col++) {
     gc.fillRect(col * cw, 0, horizontalOnly ? 1 : 1.5, H);
@@ -603,19 +844,17 @@ function makeGlassCurtainMaterial(baseRGB, mullionHex, litChance, seed, tileW, t
   map.colorSpace = THREE.SRGBColorSpace;
   emi.colorSpace = THREE.SRGBColorSpace;
 
-  return new THREE.MeshStandardMaterial({
-    map,
-    emissive: 0xffffff,
-    emissiveMap: emi,
-    emissiveIntensity: opts.emissiveIntensity ?? 0.32,
-    roughness: opts.roughness ?? 1.0,
-    roughnessMap: rgh,
-    metalness: opts.metalness ?? 0.72,
-    envMapIntensity: opts.envMapIntensity ?? 1.45,
+  const mat = new THREE.MeshStandardMaterial({
+    map, emissive: 0xffffff, emissiveMap: emi,
+    emissiveIntensity: opts.emissiveIntensity ?? 0.30,
+    roughness: opts.roughness ?? 1.0, roughnessMap: rgh,
+    metalness: opts.metalness ?? 0.70,
+    envMapIntensity: opts.envMapIntensity ?? 1.55,
     transparent: !!opts.transparent,
     opacity: opts.opacity ?? 1.0,
     depthWrite: opts.depthWrite ?? true
   });
+  return opts.noAO ? mat : applyPseudoAO(mat, 20.0, 0.62);
 }
 
 function makeModernMidLowMaterial(baseHex, bandHex, litChance, emissiveInt, seed){
@@ -640,10 +879,8 @@ function makeModernMidLowMaterial(baseHex, bandHex, litChance, emissiveInt, seed
     const floorLit = r() < 0.45 ? 1.5 : 0.4;
     for (let col = 0; col < cols; col++) {
       const cx = col * cw;
-      const wx = cx + cw * 0.14;
-      const wy = ry + rh * 0.32;
-      const ww = cw * 0.72;
-      const wh = rh * 0.38;
+      const wx = cx + cw * 0.14, wy = ry + rh * 0.32;
+      const ww = cw * 0.72, wh = rh * 0.38;
       if (r() < litChance * floorLit) {
         const pal = ['#e8c996', '#dce4ec', '#f0dbb8'];
         const wc = pal[Math.floor(r() * pal.length)];
@@ -651,7 +888,7 @@ function makeModernMidLowMaterial(baseHex, bandHex, litChance, emissiveInt, seed
         gc.save(); gc.globalAlpha = alpha; gc.fillStyle = wc; gc.fillRect(wx, wy, ww, wh); gc.restore();
         ge.save(); ge.globalAlpha = alpha * 0.9; ge.fillStyle = wc; ge.fillRect(wx, wy, ww, wh); ge.restore();
       } else {
-        const v = 30 + Math.floor(r() * 18);
+        const v = 34 + Math.floor(r() * 18);
         gc.fillStyle = `rgb(${v},${v + 10},${v + 20})`;
         gc.fillRect(wx, wy, ww, wh);
       }
@@ -666,23 +903,17 @@ function makeModernMidLowMaterial(baseHex, bandHex, litChance, emissiveInt, seed
     t.colorSpace = THREE.SRGBColorSpace;
   });
 
-  return new THREE.MeshStandardMaterial({
-    map,
-    emissive: 0xffffff,
-    emissiveMap: emi,
-    emissiveIntensity: emissiveInt,
-    roughness: 0.62,
-    metalness: 0.18,
-    envMapIntensity: 0.7
-  });
+  return applyPseudoAO(new THREE.MeshStandardMaterial({
+    map, emissive: 0xffffff, emissiveMap: emi, emissiveIntensity: emissiveInt,
+    roughness: 0.62, metalness: 0.18, envMapIntensity: 0.72
+  }), 12.0, 0.66);
 }
 
 function makeRoofMaterial(hex, seed){
   const c = document.createElement('canvas'); c.width = 128; c.height = 128;
   const g = c.getContext('2d');
   const r = mulberry32(seed);
-  g.fillStyle = hex;
-  g.fillRect(0, 0, 128, 128);
+  g.fillStyle = hex; g.fillRect(0, 0, 128, 128);
   for (let i = 0; i < 160; i++) {
     g.fillStyle = r() > 0.5 ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.08)';
     g.fillRect(r() * 128, r() * 128, 4 + r() * 18, 4 + r() * 18);
@@ -691,40 +922,39 @@ function makeRoofMaterial(hex, seed){
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.repeat.set(1 / 24, 1 / 24);
   t.colorSpace = THREE.SRGBColorSpace;
-  return new THREE.MeshStandardMaterial({ map: t, roughness: 0.88, metalness: 0.08, envMapIntensity: 0.45 });
+  return new THREE.MeshStandardMaterial({ map: t, roughness: 0.88, metalness: 0.08, envMapIntensity: 0.48 });
 }
 
-// 共有マテリアル群（「暗いビル」「少し明るいビル」の差を付ける）
 const bundRoofMat = makeRoofMaterial('#66615b', 301);
-const ljzRoofMat = makeRoofMaterial('#525862', 302);
+const ljzRoofMat = makeRoofMaterial('#545a64', 302);
 const bundWallMats = [
-  makeBundFacadeMaterial('#cfc1a8', '#ddd2bc', 0.14, 0.28, 101),
-  makeBundFacadeMaterial('#bfa98f', '#d2c2ac', 0.09, 0.20, 102),
-  makeBundFacadeMaterial('#9d9c98', '#b7b5b0', 0.15, 0.30, 103),
-  makeBundFacadeMaterial('#a4806e', '#bea193', 0.10, 0.22, 104),
+  makeBundFacadeMaterial('#d1c2a9', '#e0d5bf', 0.15, 0.38, 101),
+  makeBundFacadeMaterial('#c2ac92', '#d5c4ae', 0.10, 0.28, 102),
+  makeBundFacadeMaterial('#a19f9b', '#bbb9b4', 0.15, 0.36, 103),
+  makeBundFacadeMaterial('#a98472', '#c3a698', 0.11, 0.30, 104),
 ];
 const ljzHighWallMats = [
-  makeGlassCurtainMaterial([48, 76, 104], '#233344', 0.14, 201, 48, 56, { emissiveIntensity: 0.38, mechEvery: 8 }),
-  makeGlassCurtainMaterial([78, 98, 118], '#3b4a59', 0.07, 202, 50, 56, { emissiveIntensity: 0.18, mechEvery: 8 }),
-  makeGlassCurtainMaterial([34, 52, 76], '#192434', 0.16, 203, 46, 54, { emissiveIntensity: 0.42, mechEvery: 8 }),
-  makeGlassCurtainMaterial([84, 74, 68], '#37302b', 0.09, 204, 48, 56, { emissiveIntensity: 0.22, mechEvery: 8 }),
-  makeGlassCurtainMaterial([62, 86, 108], '#2d3f52', 0.11, 205, 48, 56, { emissiveIntensity: 0.28, mechEvery: 8 }),
-  makeGlassCurtainMaterial([44, 60, 82], '#222e40', 0.06, 206, 48, 54, { emissiveIntensity: 0.16, mechEvery: 8 }),
+  makeGlassCurtainMaterial([58, 86, 114], '#293b4f', 0.14, 201, 48, 56, { emissiveIntensity: 0.38, mechEvery: 8 }),
+  makeGlassCurtainMaterial([84, 106, 126], '#405061', 0.07, 202, 50, 56, { emissiveIntensity: 0.18, mechEvery: 8 }),
+  makeGlassCurtainMaterial([46, 66, 92], '#223144', 0.16, 203, 46, 54, { emissiveIntensity: 0.40, mechEvery: 8 }),
+  makeGlassCurtainMaterial([92, 82, 76], '#3e3631', 0.09, 204, 48, 56, { emissiveIntensity: 0.22, mechEvery: 8 }),
+  makeGlassCurtainMaterial([68, 94, 118], '#314559', 0.11, 205, 48, 56, { emissiveIntensity: 0.28, mechEvery: 8 }),
+  makeGlassCurtainMaterial([54, 72, 96], '#29374b', 0.06, 206, 48, 54, { emissiveIntensity: 0.16, mechEvery: 8 }),
 ];
 const ljzMidLowWallMats = [
-  makeModernMidLowMaterial('#b4b8be', '#8d939d', 0.12, 0.28, 211),
-  makeModernMidLowMaterial('#939aa3', '#707782', 0.07, 0.18, 212),
-  makeModernMidLowMaterial('#7c848f', '#5d646e', 0.14, 0.32, 213),
-  makeModernMidLowMaterial('#a4a9b0', '#7e848e', 0.08, 0.20, 214),
+  makeModernMidLowMaterial('#b8bcc2', '#8f959f', 0.12, 0.28, 211),
+  makeModernMidLowMaterial('#979ea7', '#737a85', 0.07, 0.18, 212),
+  makeModernMidLowMaterial('#828a95', '#616872', 0.14, 0.32, 213),
+  makeModernMidLowMaterial('#a7acb3', '#808690', 0.08, 0.20, 214),
 ];
 
-// 外壁の実寸・正立・歪みゼロのカスタムUVジェネレータ（1 UV = 1m）
 const metricUVGenerator = {
   generateTopUV(geometry, vertices, indexA, indexB, indexC) {
-    const ax = vertices[indexA * 3], ay = vertices[indexA * 3 + 1];
-    const bx = vertices[indexB * 3], by = vertices[indexB * 3 + 1];
-    const cx = vertices[indexC * 3], cy = vertices[indexC * 3 + 1];
-    return [new THREE.Vector2(ax, ay), new THREE.Vector2(bx, by), new THREE.Vector2(cx, cy)];
+    return [
+      new THREE.Vector2(vertices[indexA * 3], vertices[indexA * 3 + 1]),
+      new THREE.Vector2(vertices[indexB * 3], vertices[indexB * 3 + 1]),
+      new THREE.Vector2(vertices[indexC * 3], vertices[indexC * 3 + 1])
+    ];
   },
   generateSideWallUV(geometry, vertices, indexA, indexB, indexC, indexD) {
     const ax = vertices[indexA * 3], ay = vertices[indexA * 3 + 1], az = vertices[indexA * 3 + 2];
@@ -741,7 +971,7 @@ const metricUVGenerator = {
 };
 
 // =========================================================
-// 4大ランドマーク定義 & 重複OSMビルの除外ルール
+// 4大ランドマーク定義 & 重複OSMビルの除外
 // =========================================================
 const LANDMARKS = [
   { name: 'pearl', x: -214, z: -453, excludeRadius: 50 },
@@ -749,28 +979,19 @@ const LANDMARKS = [
   { name: 'swfc', x: 284, z: -177, excludeRadius: 42 },
   { name: 'jinMao', x: 132, z: -251, excludeRadius: 45 },
 ];
-
 function polyStats(poly){
-  let sx = 0, sz = 0, area2 = 0;
-  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  let sx = 0, sz = 0, area2 = 0, minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
   let bestLen = 0, bestAng = 0;
   const n = poly.length;
   for (let i = 0; i < n; i++) {
-    const [x, z] = poly[i];
-    const [nx, nz] = poly[(i + 1) % n];
-    sx += x; sz += z;
-    area2 += x * nz - nx * z;
+    const [x, z] = poly[i], [nx, nz] = poly[(i + 1) % n];
+    sx += x; sz += z; area2 += x * nz - nx * z;
     if (x < minX) minX = x; if (x > maxX) maxX = x;
     if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
     const len = Math.hypot(nx - x, nz - z);
     if (len > bestLen) { bestLen = len; bestAng = Math.atan2(nz - z, nx - x); }
   }
-  return {
-    cx: sx / n, cz: sz / n,
-    area: Math.abs(area2) * 0.5,
-    spanX: maxX - minX, spanZ: maxZ - minZ,
-    angle: bestAng
-  };
+  return { cx: sx / n, cz: sz / n, area: Math.abs(area2) * 0.5, spanX: maxX - minX, spanZ: maxZ - minZ, angle: bestAng };
 }
 function shouldExcludeBuilding(poly, cx, cz){
   for (const lm of LANDMARKS) {
@@ -781,10 +1002,9 @@ function shouldExcludeBuilding(poly, cx, cz){
 }
 
 const beaconMeshes = [];
-const beaconMatBase = new THREE.MeshBasicMaterial({ color: 0xff2b2b });
 const beaconGeo = new THREE.SphereGeometry(2.1, 8, 8);
 function addBeacon(parent, x, y, z, scale = 1, phase = 0){
-  const m = new THREE.Mesh(beaconGeo, beaconMatBase.clone());
+  const m = new THREE.Mesh(beaconGeo, new THREE.MeshBasicMaterial({ color: makeGlowColor(0xff2c2c, 1.9), toneMapped: false }));
   m.position.set(x, y, z);
   m.scale.setScalar(scale);
   m.userData.phase = phase;
@@ -809,19 +1029,12 @@ let excludedCount = 0;
 function pushParapetEdges(poly, h, thickness, pHeight, minLen = 8){
   const n = poly.length;
   for (let i = 0; i < n; i++) {
-    const [x1, z1] = poly[i];
-    const [x2, z2] = poly[(i + 1) % n];
-    const dx = x2 - x1, dz = z2 - z1;
-    const len = Math.hypot(dx, dz);
+    const [x1, z1] = poly[i], [x2, z2] = poly[(i + 1) % n];
+    const dx = x2 - x1, dz = z2 - z1, len = Math.hypot(dx, dz);
     if (len < minLen) continue;
     parapetTransforms.push({
-      x: (x1 + x2) * 0.5,
-      y: h + pHeight * 0.5,
-      z: (z1 + z2) * 0.5,
-      sx: len + thickness * 0.4,
-      sy: pHeight,
-      sz: thickness,
-      ry: -Math.atan2(dz, dx)
+      x: (x1 + x2) * 0.5, y: h + pHeight * 0.5, z: (z1 + z2) * 0.5,
+      sx: len + thickness * 0.4, sy: pHeight, sz: thickness, ry: -Math.atan2(dz, dx)
     });
   }
 }
@@ -829,10 +1042,7 @@ function pushParapetEdges(poly, h, thickness, pHeight, minLen = 8){
 for (let idx = 0; idx < buildings.length; idx++) {
   const b = buildings[idx];
   const st = polyStats(b.p);
-  if (shouldExcludeBuilding(b.p, st.cx, st.cz)) {
-    excludedCount++;
-    continue;
-  }
+  if (shouldExcludeBuilding(b.p, st.cx, st.cz)) { excludedCount++; continue; }
 
   const edges = getRiverEdgesAtZ(st.cz);
   const isBund = !!(edges && st.cx < edges[0]);
@@ -852,11 +1062,7 @@ for (let idx = 0; idx < buildings.length; idx++) {
 
   const shape = new THREE.Shape();
   b.p.forEach(([x, z], i) => i ? shape.lineTo(x, -z) : shape.moveTo(x, -z));
-  const geo = new THREE.ExtrudeGeometry(shape, {
-    depth: b.h,
-    bevelEnabled: false,
-    UVGenerator: metricUVGenerator
-  });
+  const geo = new THREE.ExtrudeGeometry(shape, { depth: b.h, bevelEnabled: false, UVGenerator: metricUVGenerator });
   geo.rotateX(-Math.PI / 2);
   scene.add(new THREE.Mesh(geo, [roofMat, wallMat]));
 
@@ -864,13 +1070,8 @@ for (let idx = 0; idx < buildings.length; idx++) {
     if (st.area > 180) pushParapetEdges(b.p, b.h, 1.3, 1.8, 7);
     if (st.area > 420 && rand() < 0.65) {
       hvacTransforms.push({
-        x: st.cx + (rand() - 0.5) * 4,
-        y: b.h + 2.2,
-        z: st.cz + (rand() - 0.5) * 4,
-        sx: Math.min(12, Math.sqrt(st.area) * 0.24),
-        sy: 3.4 + rand() * 3.0,
-        sz: Math.min(10, Math.sqrt(st.area) * 0.20),
-        ry: -st.angle
+        x: st.cx + (rand() - 0.5) * 4, y: b.h + 2.2, z: st.cz + (rand() - 0.5) * 4,
+        sx: Math.min(12, Math.sqrt(st.area) * 0.24), sy: 3.4 + rand() * 3.0, sz: Math.min(10, Math.sqrt(st.area) * 0.20), ry: -st.angle
       });
       hvacColors.push(0x9a9184);
     }
@@ -880,11 +1081,7 @@ for (let idx = 0; idx < buildings.length; idx++) {
   } else if (b.h >= 75) {
     pushParapetEdges(b.p, b.h, 1.8, 3.2, 8);
     const coreW = Math.min(16, Math.sqrt(st.area) * 0.28);
-    hvacTransforms.push({
-      x: st.cx, y: b.h + 3.0, z: st.cz,
-      sx: coreW, sy: 5.5 + rand() * 4.5, sz: coreW * 0.85,
-      ry: -st.angle
-    });
+    hvacTransforms.push({ x: st.cx, y: b.h + 3.0, z: st.cz, sx: coreW, sy: 5.5 + rand() * 4.5, sz: coreW * 0.85, ry: -st.angle });
     hvacColors.push(0x69707a);
     addBeacon(scene, st.cx, b.h + 9.5, st.cz, 0.95, idx * 0.7);
   } else if (st.area > 180) {
@@ -892,15 +1089,11 @@ for (let idx = 0; idx < buildings.length; idx++) {
     const baseScale = Math.sqrt(st.area);
     for (let k = 0; k < count; k++) {
       const off = (k - (count - 1) * 0.5) * Math.min(10, baseScale * 0.22);
-      const cosA = Math.cos(st.angle), sinA = Math.sin(st.angle);
       hvacTransforms.push({
-        x: st.cx + cosA * off + (rand() - 0.5) * 2.5,
+        x: st.cx + Math.cos(st.angle) * off + (rand() - 0.5) * 2.5,
         y: b.h + 1.4,
-        z: st.cz + sinA * off + (rand() - 0.5) * 2.5,
-        sx: 3.2 + rand() * 4.8,
-        sy: 2.2 + rand() * 2.6,
-        sz: 3.0 + rand() * 4.2,
-        ry: -st.angle
+        z: st.cz + Math.sin(st.angle) * off + (rand() - 0.5) * 2.5,
+        sx: 3.2 + rand() * 4.8, sy: 2.2 + rand() * 2.6, sz: 3.0 + rand() * 4.2, ry: -st.angle
       });
       hvacColors.push(rand() > 0.5 ? 0x868d96 : 0x626972);
     }
@@ -908,52 +1101,96 @@ for (let idx = 0; idx < buildings.length; idx++) {
 }
 
 if (parapetTransforms.length > 0) {
-  const geo = new THREE.BoxGeometry(1, 1, 1);
-  const mat = new THREE.MeshStandardMaterial({ color: 0x767470, roughness: 0.82, metalness: 0.14 });
-  const inst = new THREE.InstancedMesh(geo, mat, parapetTransforms.length);
-  const dummy = new THREE.Object3D();
+  const inst = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(1, 1, 1),
+    new THREE.MeshStandardMaterial({ color: 0x7a7874, roughness: 0.82, metalness: 0.14 }),
+    parapetTransforms.length
+  );
+  const d = new THREE.Object3D();
   parapetTransforms.forEach((p, i) => {
-    dummy.position.set(p.x, p.y, p.z);
-    dummy.rotation.set(0, p.ry, 0);
-    dummy.scale.set(p.sx, p.sy, p.sz);
-    dummy.updateMatrix();
-    inst.setMatrixAt(i, dummy.matrix);
+    d.position.set(p.x, p.y, p.z); d.rotation.set(0, p.ry, 0); d.scale.set(p.sx, p.sy, p.sz); d.updateMatrix();
+    inst.setMatrixAt(i, d.matrix);
   });
   inst.instanceMatrix.needsUpdate = true;
   scene.add(inst);
 }
-
 if (hvacTransforms.length > 0) {
-  const geo = new THREE.BoxGeometry(1, 1, 1);
-  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72, metalness: 0.22 });
-  const inst = new THREE.InstancedMesh(geo, mat, hvacTransforms.length);
-  const dummy = new THREE.Object3D();
-  const col = new THREE.Color();
+  const inst = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(1, 1, 1),
+    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72, metalness: 0.22 }),
+    hvacTransforms.length
+  );
+  const d = new THREE.Object3D(), c = new THREE.Color();
   hvacTransforms.forEach((p, i) => {
-    dummy.position.set(p.x, p.y, p.z);
-    dummy.rotation.set(0, p.ry, 0);
-    dummy.scale.set(p.sx, p.sy, p.sz);
-    dummy.updateMatrix();
-    inst.setMatrixAt(i, dummy.matrix);
-    col.setHex(hvacColors[i]);
-    inst.setColorAt(i, col);
+    d.position.set(p.x, p.y, p.z); d.rotation.set(0, p.ry, 0); d.scale.set(p.sx, p.sy, p.sz); d.updateMatrix();
+    inst.setMatrixAt(i, d.matrix); c.setHex(hvacColors[i]); inst.setColorAt(i, c);
   });
   inst.instanceMatrix.needsUpdate = true;
   if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
   scene.add(inst);
 }
 
+// 遠景ダミー街区（「島」っぽさ解消・InstancedMesh 1回描画）
+let dummyCityCount = 0;
+{
+  const dr = mulberry32(9901);
+  const placements = [];
+  const TARGET = 520;
+  let attempts = 0;
+  while (placements.length < TARGET && attempts < 4000) {
+    attempts++;
+    const x = (dr() * 2 - 1) * 3550;
+    const z = (dr() * 2 - 1) * 3550;
+    const dist = Math.hypot(x, z);
+    if (dist > 3650) continue;
+    // 既存 OSM 建物の密な矩形範囲内は避ける
+    if (x > -1620 && x < 1560 && z > -1220 && z < 1230) continue;
+    if (isPointInRiver(x, z)) continue;
+    const w = 28 + dr() * 48;
+    const d = 26 + dr() * 44;
+    const h = 14 + Math.pow(dr(), 1.6) * 62;
+    placements.push({ x, z, w, d, h, ry: (dr() - 0.5) * 0.45 });
+  }
+  if (placements.length > 0) {
+    const c = document.createElement('canvas'); c.width = 64; c.height = 64;
+    const g = c.getContext('2d');
+    g.fillStyle = '#3d4656'; g.fillRect(0, 0, 64, 64);
+    const ec = document.createElement('canvas'); ec.width = 64; ec.height = 64;
+    const eg = ec.getContext('2d');
+    eg.fillStyle = '#000'; eg.fillRect(0, 0, 64, 64);
+    for (let y = 4; y < 64; y += 8) {
+      g.fillStyle = '#2d3542'; g.fillRect(0, y, 64, 2);
+      if (dr() < 0.35) {
+        eg.fillStyle = dr() < 0.6 ? 'rgba(220,185,130,0.45)' : 'rgba(180,200,220,0.35)';
+        eg.fillRect(4 + dr() * 14, y + 3, 18 + dr() * 22, 2);
+      }
+    }
+    const map = new THREE.CanvasTexture(c); map.colorSpace = THREE.SRGBColorSpace;
+    const emi = new THREE.CanvasTexture(ec); emi.colorSpace = THREE.SRGBColorSpace;
+    const dMat = new THREE.MeshStandardMaterial({
+      map, emissive: 0xffffff, emissiveMap: emi, emissiveIntensity: 0.24,
+      roughness: 0.85, metalness: 0.12, envMapIntensity: 0.4
+    });
+    const inst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), dMat, placements.length);
+    const obj = new THREE.Object3D();
+    placements.forEach((p, i) => {
+      obj.position.set(p.x, p.h * 0.5 - 3, p.z);
+      obj.rotation.set(0, p.ry, 0);
+      obj.scale.set(p.w, p.h, p.d);
+      obj.updateMatrix();
+      inst.setMatrixAt(i, obj.matrix);
+    });
+    inst.instanceMatrix.needsUpdate = true;
+    scene.add(inst);
+    dummyCityCount = placements.length;
+  }
+}
+
 // 外灘川沿いの緑青ピラミッド屋根・時計塔風アクセント（6棟）
 {
-  const copperMat = new THREE.MeshStandardMaterial({
-    color: 0x4b8f7b, roughness: 0.42, metalness: 0.38, envMapIntensity: 0.9
-  });
-  const stoneAccentMat = new THREE.MeshStandardMaterial({
-    color: 0xd0c2a9, roughness: 0.78, metalness: 0.08
-  });
-  const clockFaceMat = new THREE.MeshStandardMaterial({
-    color: 0xf4dfb4, emissive: 0xffd17c, emissiveIntensity: 0.45, roughness: 0.5
-  });
+  const copperMat = new THREE.MeshStandardMaterial({ color: 0x4b8f7b, roughness: 0.42, metalness: 0.38, envMapIntensity: 0.9 });
+  const stoneAccentMat = new THREE.MeshStandardMaterial({ color: 0xd0c2a9, roughness: 0.78, metalness: 0.08 });
+  const clockFaceMat = new THREE.MeshStandardMaterial({ color: 0xf4dfb4, emissive: 0xffd17c, emissiveIntensity: 0.52, roughness: 0.5 });
 
   bundCopperCandidates.sort((a, b) => a.cz - b.cz);
   const chosen = [];
@@ -965,67 +1202,54 @@ if (hvacTransforms.length > 0) {
   }
   chosen.forEach((b, i) => {
     const g = new THREE.Group();
-    g.position.set(b.cx, b.h, b.cz);
-    g.rotation.y = -b.angle;
+    g.position.set(b.cx, b.h, b.cz); g.rotation.y = -b.angle;
     const baseR = Math.min(11, Math.sqrt(b.area) * 0.24);
     if (i === 1 || i === 4) {
       const towerH = 18;
       const shaft = new THREE.Mesh(new THREE.BoxGeometry(baseR * 1.15, towerH, baseR * 1.15), stoneAccentMat);
-      shaft.position.y = towerH * 0.5;
-      g.add(shaft);
+      shaft.position.y = towerH * 0.5; g.add(shaft);
       const faceGeo = new THREE.CircleGeometry(baseR * 0.34, 16);
       const fd = baseR * 0.59;
       [[0, 0, fd, 0], [0, 0, -fd, Math.PI], [fd, 0, 0, Math.PI / 2], [-fd, 0, 0, -Math.PI / 2]].forEach(([x, y, z, ry]) => {
         const f = new THREE.Mesh(faceGeo, clockFaceMat);
-        f.position.set(x, towerH - 5.2, z);
-        f.rotation.y = ry;
-        g.add(f);
+        f.position.set(x, towerH - 5.2, z); f.rotation.y = ry; g.add(f);
       });
       const cap = new THREE.Mesh(new THREE.ConeGeometry(baseR * 0.92, 13, 4), copperMat);
-      cap.position.y = towerH + 6.5;
-      cap.rotation.y = Math.PI / 4;
-      g.add(cap);
+      cap.position.y = towerH + 6.5; cap.rotation.y = Math.PI / 4; g.add(cap);
     } else {
       const plinth = new THREE.Mesh(new THREE.BoxGeometry(baseR * 1.55, 3.2, baseR * 1.55), stoneAccentMat);
-      plinth.position.y = 1.6;
-      g.add(plinth);
+      plinth.position.y = 1.6; g.add(plinth);
       const pyr = new THREE.Mesh(new THREE.ConeGeometry(baseR * 1.25, 16, 4), copperMat);
-      pyr.position.y = 3.2 + 8;
-      pyr.rotation.y = Math.PI / 4;
-      g.add(pyr);
+      pyr.position.y = 3.2 + 8; pyr.rotation.y = Math.PI / 4; g.add(pyr);
       const finial = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.7, 5.5, 6), copperMat);
-      finial.position.y = 3.2 + 16 + 2.5;
-      g.add(finial);
+      finial.position.y = 3.2 + 16 + 2.5; g.add(finial);
     }
     scene.add(g);
   });
 }
 
 // =========================================================
-// 1. 東方明珠塔（-214, 0, -453）
+// 1. 東方明珠塔（-214, 0, -453）メタリックローズピンク＋上品な点灯帯
 // =========================================================
 function makePearlSphereTexture(){
   const c = document.createElement('canvas'); c.width = 256; c.height = 128;
   const g = c.getContext('2d');
-  g.fillStyle = '#cf437d';
+  g.fillStyle = '#bc4c79';
   g.fillRect(0, 0, 256, 128);
   const pr = mulberry32(701);
   for (let y = 0; y < 128; y += 8) {
     for (let x = 0; x < 256; x += 8) {
-      const shade = (pr() - 0.5) * 28;
-      g.fillStyle = `rgb(${Math.round(208 + shade)},${Math.round(68 + shade * 0.5)},${Math.round(126 + shade * 0.7)})`;
+      const shade = (pr() - 0.5) * 24;
+      g.fillStyle = `rgb(${Math.round(190 + shade)},${Math.round(78 + shade * 0.5)},${Math.round(122 + shade * 0.65)})`;
       g.fillRect(x, y, 7, 7);
     }
   }
-  g.strokeStyle = 'rgba(255,215,232,0.28)';
+  g.strokeStyle = 'rgba(255,216,232,0.26)';
   g.lineWidth = 1;
-  for (let y = 0; y <= 128; y += 16) {
-    g.beginPath(); g.moveTo(0, y); g.lineTo(256, y); g.stroke();
-  }
-  g.fillStyle = '#381a2c';
-  g.fillRect(0, 56, 256, 14);
+  for (let y = 0; y <= 128; y += 16) { g.beginPath(); g.moveTo(0, y); g.lineTo(256, y); g.stroke(); }
+  g.fillStyle = '#331c2b'; g.fillRect(0, 56, 256, 14);
   for (let x = 2; x < 256; x += 6) {
-    g.fillStyle = pr() < 0.65 ? '#f5d89e' : '#ff9cc6';
+    g.fillStyle = pr() < 0.65 ? '#f5dca8' : '#ffa8cd';
     g.fillRect(x, 60, 4, 6);
   }
   const t = new THREE.CanvasTexture(c);
@@ -1033,11 +1257,9 @@ function makePearlSphereTexture(){
   return t;
 }
 function addStrut(parent, p1, p2, rTop, rBot, mat){
-  const v1 = new THREE.Vector3(...p1);
-  const v2 = new THREE.Vector3(...p2);
+  const v1 = new THREE.Vector3(...p1), v2 = new THREE.Vector3(...p2);
   const diff = new THREE.Vector3().subVectors(v2, v1);
-  const len = diff.length();
-  const mesh = new THREE.Mesh(new THREE.CylinderGeometry(rTop, rBot, len, 10), mat);
+  const mesh = new THREE.Mesh(new THREE.CylinderGeometry(rTop, rBot, diff.length(), 10), mat);
   mesh.position.addVectors(v1, v2).multiplyScalar(0.5);
   mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), diff.normalize());
   parent.add(mesh);
@@ -1047,43 +1269,35 @@ function addStrut(parent, p1, p2, rTop, rBot, mat){
   const pearl = new THREE.Group();
   const sphereMat = new THREE.MeshPhysicalMaterial({
     map: makePearlSphereTexture(),
-    roughness: 0.16,
-    metalness: 0.56,
-    clearcoat: 0.9,
-    clearcoatRoughness: 0.12,
-    emissive: 0x4b0d2c,
-    emissiveIntensity: 0.34,
-    envMapIntensity: 1.5
+    roughness: 0.19,
+    metalness: 0.62,
+    clearcoat: 0.88,
+    clearcoatRoughness: 0.14,
+    emissive: 0x3b0f26,
+    emissiveIntensity: 0.30,
+    envMapIntensity: 1.55
   });
-  const colMat = new THREE.MeshStandardMaterial({
-    color: 0xd6cfc8, roughness: 0.42, metalness: 0.32, envMapIntensity: 0.9
-  });
-  const ringMat = new THREE.MeshStandardMaterial({
-    color: 0xe6e0ea, roughness: 0.25, metalness: 0.65, envMapIntensity: 1.25
-  });
+  const colMat = new THREE.MeshStandardMaterial({ color: 0xd9d2cc, roughness: 0.34, metalness: 0.42, envMapIntensity: 1.05 });
+  const ringMat = new THREE.MeshStandardMaterial({ color: 0xe8e2ec, roughness: 0.22, metalness: 0.72, envMapIntensity: 1.35 });
+  const softGlowBand = new THREE.MeshBasicMaterial({ color: makeGlowColor(0xffb5ce, 1.35), toneMapped: false });
 
   const baseRing = new THREE.Mesh(new THREE.CylinderGeometry(39, 44, 14, 32), colMat);
-  baseRing.position.y = 7;
-  pearl.add(baseRing);
+  baseRing.position.y = 7; pearl.add(baseRing);
 
   for (let i = 0; i < 3; i++) {
     const a = i * Math.PI * 2 / 3;
     addStrut(pearl, [Math.cos(a) * 34, 10, Math.sin(a) * 34], [Math.cos(a) * 11.5, 112, Math.sin(a) * 11.5], 4.9, 6.8, colMat);
     addStrut(pearl, [Math.cos(a) * 11.5, 118, Math.sin(a) * 11.5], [Math.cos(a) * 11.5, 260, Math.sin(a) * 11.5], 4.8, 4.8, colMat);
-
     const na = ((i + 1) % 3) * Math.PI * 2 / 3;
     addStrut(pearl, [Math.cos(a) * 28, 36, Math.sin(a) * 28], [Math.cos(na) * 21, 68, Math.sin(na) * 21], 2.0, 2.3, ringMat);
     addStrut(pearl, [Math.cos(a) * 21, 68, Math.sin(a) * 21], [Math.cos(na) * 14, 96, Math.sin(na) * 14], 1.8, 2.0, ringMat);
   }
   [152, 186, 222].forEach((y, ri) => {
     const tor = new THREE.Mesh(new THREE.TorusGeometry(12.2, 1.5, 10, 24), ringMat);
-    tor.rotation.x = Math.PI / 2;
-    tor.position.y = y;
-    pearl.add(tor);
+    tor.rotation.x = Math.PI / 2; tor.position.y = y; pearl.add(tor);
     if (ri < 2) {
       for (let i = 0; i < 3; i++) {
-        const a1 = i * Math.PI * 2 / 3;
-        const a2 = ((i + 1) % 3) * Math.PI * 2 / 3;
+        const a1 = i * Math.PI * 2 / 3, a2 = ((i + 1) % 3) * Math.PI * 2 / 3;
         addStrut(pearl, [Math.cos(a1) * 11.5, y, Math.sin(a1) * 11.5], [Math.cos(a2) * 11.5, y + 34, Math.sin(a2) * 11.5], 1.2, 1.2, ringMat);
       }
     }
@@ -1092,45 +1306,32 @@ function addStrut(parent, p1, p2, rTop, rBot, mat){
   [162, 198, 232].forEach((y, i) => {
     const a = i * Math.PI * 2 / 3 + 0.5;
     const ms = new THREE.Mesh(miniGeo, sphereMat);
-    ms.position.set(Math.cos(a) * 15, y, Math.sin(a) * 15);
-    pearl.add(ms);
+    ms.position.set(Math.cos(a) * 15, y, Math.sin(a) * 15); pearl.add(ms);
   });
 
   const lower = new THREE.Mesh(new THREE.SphereGeometry(26, 36, 24), sphereMat);
-  lower.position.y = 112;
-  pearl.add(lower);
-  const lowerRing = new THREE.Mesh(new THREE.TorusGeometry(26.6, 1.35, 12, 40), ringMat);
-  lowerRing.rotation.x = Math.PI / 2;
-  lowerRing.position.y = 112;
-  pearl.add(lowerRing);
+  lower.position.y = 112; pearl.add(lower);
+  const lowerRing = new THREE.Mesh(new THREE.TorusGeometry(26.6, 1.3, 12, 40), softGlowBand);
+  lowerRing.rotation.x = Math.PI / 2; lowerRing.position.y = 112; pearl.add(lowerRing);
 
   const upper = new THREE.Mesh(new THREE.SphereGeometry(22.5, 36, 24), sphereMat);
-  upper.position.y = 263;
-  pearl.add(upper);
-  const upperRing = new THREE.Mesh(new THREE.TorusGeometry(23.1, 1.25, 12, 40), ringMat);
-  upperRing.rotation.x = Math.PI / 2;
-  upperRing.position.y = 263;
-  pearl.add(upperRing);
+  upper.position.y = 263; pearl.add(upper);
+  const upperRing = new THREE.Mesh(new THREE.TorusGeometry(23.1, 1.2, 12, 40), softGlowBand);
+  upperRing.rotation.x = Math.PI / 2; upperRing.position.y = 263; pearl.add(upperRing);
 
   const neck = new THREE.Mesh(new THREE.CylinderGeometry(5.2, 7.6, 68, 16), colMat);
-  neck.position.y = 315;
-  pearl.add(neck);
+  neck.position.y = 315; pearl.add(neck);
   const topBall = new THREE.Mesh(new THREE.SphereGeometry(8.6, 24, 16), sphereMat);
-  topBall.position.y = 351;
-  pearl.add(topBall);
-  const ant1 = new THREE.Mesh(new THREE.CylinderGeometry(3.0, 4.4, 42, 12), colMat);
-  ant1.position.y = 378;
-  pearl.add(ant1);
-  const ant2 = new THREE.Mesh(new THREE.CylinderGeometry(1.7, 2.7, 38, 12), ringMat);
-  ant2.position.y = 416;
-  pearl.add(ant2);
-  const ant3 = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 1.4, 34, 10), ringMat);
-  ant3.position.y = 451;
-  pearl.add(ant3);
+  topBall.position.y = 351; pearl.add(topBall);
+  // 赤白っぽく上品に輝く段階的アンテナ
+  const antWhite = new THREE.MeshStandardMaterial({ color: 0xebe6ea, roughness: 0.28, metalness: 0.55 });
+  const antRose = new THREE.MeshStandardMaterial({ color: 0xc24c74, roughness: 0.28, metalness: 0.52, emissive: 0x451226, emissiveIntensity: 0.28 });
+  const ant1 = new THREE.Mesh(new THREE.CylinderGeometry(3.0, 4.4, 42, 12), antWhite); ant1.position.y = 378; pearl.add(ant1);
+  const ant2 = new THREE.Mesh(new THREE.CylinderGeometry(1.7, 2.7, 38, 12), antRose); ant2.position.y = 416; pearl.add(ant2);
+  const ant3 = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 1.4, 34, 10), antWhite); ant3.position.y = 451; pearl.add(ant3);
   [372, 398, 426, 444].forEach((y, idx) => {
-    const disc = new THREE.Mesh(new THREE.CylinderGeometry(5.2 - idx * 0.9, 5.2 - idx * 0.9, 1.3, 18), ringMat);
-    disc.position.y = y;
-    pearl.add(disc);
+    const disc = new THREE.Mesh(new THREE.CylinderGeometry(5.2 - idx * 0.9, 5.2 - idx * 0.9, 1.3, 18), idx % 2 ? softGlowBand : ringMat);
+    disc.position.y = y; pearl.add(disc);
   });
   addBeacon(pearl, 0, 469, 0, 1.15, 0.2);
 
@@ -1139,55 +1340,36 @@ function addStrut(parent, p1, p2, rTop, rBot, mat){
 }
 
 // =========================================================
-// 2. 上海中心大厦（124, 0, -60）二重皮膜 + 水平フロア帯 + 控えめ反射
+// 2. 上海中心大厦（124, 0, -60）二重皮膜＋光沢エッジライン
 // =========================================================
 {
   const stGroup = new THREE.Group();
   const H = 632;
 
-  const coreMat = makeGlassCurtainMaterial([48, 76, 104], '#26394d', 0.14, 511, 46, 52, {
-    rows: 16, cols: 18,
-    metalness: 0.55,
-    envMapIntensity: 0.85,
-    emissiveIntensity: 0.36,
-    mechEvery: 8
+  const coreMat = makeGlassCurtainMaterial([56, 84, 114], '#2c4157', 0.14, 511, 46, 52, {
+    rows: 16, cols: 18, metalness: 0.55, envMapIntensity: 0.9, emissiveIntensity: 0.36, mechEvery: 8, noAO: true
   });
-  const coreGeo = new THREE.CylinderGeometry(14.5, 27.5, H - 30, 32, 1);
-  const coreMesh = new THREE.Mesh(coreGeo, coreMat);
+  const coreMesh = new THREE.Mesh(new THREE.CylinderGeometry(14.5, 27.5, H - 30, 32, 1), coreMat);
   coreMesh.position.y = (H - 30) * 0.5;
   coreMesh.renderOrder = 1;
   stGroup.add(coreMesh);
 
   const gardenBandMat = new THREE.MeshStandardMaterial({
-    color: 0xcbd8e4,
-    emissive: 0xf4cfa0,
-    emissiveIntensity: 0.14,
-    roughness: 0.38,
-    metalness: 0.42
+    color: 0xcbd8e4, emissive: 0xf4cfa0, emissiveIntensity: 0.16, roughness: 0.38, metalness: 0.42
   });
-  const mechBandMat = new THREE.MeshStandardMaterial({
-    color: 0x314355, roughness: 0.48, metalness: 0.55
-  });
+  const mechBandMat = new THREE.MeshStandardMaterial({ color: 0x36495c, roughness: 0.48, metalness: 0.55 });
   for (let z = 1; z <= 8; z++) {
-    const t = z / 9;
-    const y = t * (H - 34);
-    const rr = 27.5 * (1 - t) + 14.5 * t + 1.4;
+    const t = z / 9, y = t * (H - 34), rr = 27.5 * (1 - t) + 14.5 * t + 1.4;
     const band = new THREE.Mesh(new THREE.CylinderGeometry(rr, rr, 6.5, 32), mechBandMat);
-    band.position.y = y;
-    band.renderOrder = 1;
-    stGroup.add(band);
-    const lightRing = new THREE.Mesh(new THREE.CylinderGeometry(rr + 0.5, rr + 0.5, 2.2, 32), gardenBandMat);
-    lightRing.position.y = y + 4.4;
-    lightRing.renderOrder = 1;
-    stGroup.add(lightRing);
+    band.position.y = y; band.renderOrder = 1; stGroup.add(band);
+    const ring = new THREE.Mesh(new THREE.CylinderGeometry(rr + 0.5, rr + 0.5, 2.2, 32), gardenBandMat);
+    ring.position.y = y + 4.4; ring.renderOrder = 1; stGroup.add(ring);
   }
 
   const pts = [], uvs = [];
   const seg = 72, levels = 52;
   for (let j = 0; j <= levels; j++) {
-    const t = j / levels;
-    const scale = 1 - 0.52 * Math.pow(t, 0.94);
-    const rot = t * 2.18;
+    const t = j / levels, scale = 1 - 0.52 * Math.pow(t, 0.94), rot = t * 2.18;
     for (let i = 0; i <= seg; i++) {
       const a = (i / seg) * Math.PI * 2;
       const tri = 1 + 0.16 * Math.cos(a * 3);
@@ -1198,8 +1380,7 @@ function addStrut(parent, p1, p2, rTop, rBot, mat){
       uvs.push(i / seg, t);
     }
   }
-  const idx = [];
-  const stride = seg + 1;
+  const idx = [], stride = seg + 1;
   for (let j = 0; j < levels; j++) {
     for (let i = 0; i < seg; i++) {
       const a = j * stride + i, b = a + 1, c = a + stride, d = c + 1;
@@ -1212,48 +1393,56 @@ function addStrut(parent, p1, p2, rTop, rBot, mat){
   shellGeo.setIndex(idx);
   shellGeo.computeVertexNormals();
 
-  // うっすら水平フロア帯＋控えめな空反射の半透明外殻
   const shellTex = makeGlassCurtainMaterial([128, 170, 198], '#7c9eb5', 0.05, 512, 1 / 3, 1 / 9, {
-    rows: 20, cols: 16,
-    horizontalDominant: true,
-    mechEvery: 5,
-    metalness: 0.65,
-    envMapIntensity: 1.32,
-    emissiveIntensity: 0.14,
-    transparent: true,
-    opacity: 0.56,
-    depthWrite: false
+    rows: 20, cols: 16, horizontalDominant: true, mechEvery: 5,
+    metalness: 0.66, envMapIntensity: 1.38, emissiveIntensity: 0.16,
+    transparent: true, opacity: 0.56, depthWrite: false, noAO: true
   });
   shellTex.side = THREE.DoubleSide;
   const shellMesh = new THREE.Mesh(shellGeo, shellTex);
   shellMesh.renderOrder = 3;
   stGroup.add(shellMesh);
 
+  // 水平フレームリング & 頂上斜めカットの光沢エッジライン
   const ribMat = new THREE.LineBasicMaterial({ color: 0xbdd6e6, transparent: true, opacity: 0.36 });
+  const crownEdgeMat = new THREE.LineBasicMaterial({ color: makeGlowColor(0xcce6ff, 1.35), toneMapped: false });
   for (let z = 1; z <= 9; z++) {
-    const t = z / 9;
-    const scale = 1 - 0.52 * Math.pow(t, 0.94);
-    const rot = t * 2.18;
+    const t = z / 9, scale = 1 - 0.52 * Math.pow(t, 0.94), rot = t * 2.18;
     const rPts = [];
     for (let i = 0; i <= seg; i++) {
       const a = (i / seg) * Math.PI * 2;
-      const tri = 1 + 0.16 * Math.cos(a * 3);
-      const r = 45.2 * scale * tri;
+      const r = 45.25 * scale * (1 + 0.16 * Math.cos(a * 3));
       const crownMax = H - 28 * t * (0.5 - 0.5 * Math.cos(a));
       rPts.push(new THREE.Vector3(Math.cos(a + rot) * r, t * crownMax, Math.sin(a + rot) * r));
     }
-    const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(rPts), ribMat);
+    const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(rPts), z === 9 ? crownEdgeMat : ribMat);
     line.renderOrder = 4;
     stGroup.add(line);
   }
+  // らせん状の外殻リッジ光沢ライン（3本）
+  for (let k = 0; k < 3; k++) {
+    const a = k * Math.PI * 2 / 3;
+    const ePts = [];
+    for (let j = 0; j <= levels; j++) {
+      const t = j / levels, scale = 1 - 0.52 * Math.pow(t, 0.94), rot = t * 2.18;
+      const r = 45.35 * scale * (1 + 0.16 * Math.cos(a * 3));
+      const crownMax = H - 28 * t * (0.5 - 0.5 * Math.cos(a));
+      ePts.push(new THREE.Vector3(Math.cos(a + rot) * r, t * crownMax, Math.sin(a + rot) * r));
+    }
+    const rLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints(ePts), new THREE.LineBasicMaterial({ color: 0xbfe0f7, transparent: true, opacity: 0.45 }));
+    rLine.renderOrder = 4;
+    stGroup.add(rLine);
+  }
+
   addBeacon(stGroup, 0, H + 2, 0, 1.25, 1.1);
   stGroup.position.set(124, 0, -60);
   scene.add(stGroup);
 }
 
 // =========================================================
-// 3. 環球金融中心 SWFC（284, 0, -177）細かい水平マリオンガラス
+// 3. 環球金融中心 SWFC（284, 0, -177）斜め回転・全周ガラス・開口部照明
 // =========================================================
+const SWFC_ROT_Y = -0.87; // 約 -50°（初期カメラから正面開口部が約 32° 斜めに見える角度）
 {
   const swfc = new THREE.Group();
   const shape = new THREE.Shape();
@@ -1271,57 +1460,59 @@ function addStrut(parent, p1, p2, rTop, rBot, mat){
   hole.closePath();
   shape.holes.push(hole);
 
-  const geo = new THREE.ExtrudeGeometry(shape, {
-    depth: 52,
-    bevelEnabled: false,
-    UVGenerator: metricUVGenerator
-  });
+  const geo = new THREE.ExtrudeGeometry(shape, { depth: 52, bevelEnabled: false, UVGenerator: metricUVGenerator });
   geo.translate(0, 0, -26);
 
-  const swfcGlass = makeGlassCurtainMaterial([78, 122, 158], '#3b566e', 0.09, 601, 36, 84, {
-    rows: 24, cols: 14,
-    horizontalDominant: true,
-    mechEvery: 6,
-    metalness: 0.82,
-    envMapIntensity: 1.72,
-    emissiveIntensity: 0.28
+  // 正面も側面もダークブルー〜銀のカーテンウォール反射ガラス＆細かい水平マリオンで統一
+  const swfcGlass = makeGlassCurtainMaterial([68, 108, 146], '#314b63', 0.10, 601, 36, 84, {
+    rows: 24, cols: 14, horizontalDominant: true, mechEvery: 6,
+    metalness: 0.80, envMapIntensity: 1.68, emissiveIntensity: 0.30
   });
-  const swfcFrame = new THREE.MeshStandardMaterial({
-    color: 0x9ab4ca, roughness: 0.24, metalness: 0.80, envMapIntensity: 1.48
+  const swfcSideGlass = makeGlassCurtainMaterial([58, 92, 126], '#293e54', 0.06, 602, 36, 84, {
+    rows: 24, cols: 10, horizontalDominant: true, mechEvery: 6,
+    metalness: 0.82, envMapIntensity: 1.60, emissiveIntensity: 0.18
   });
-  swfc.add(new THREE.Mesh(geo, [swfcGlass, swfcFrame]));
+  swfc.add(new THREE.Mesh(geo, [swfcGlass, swfcSideGlass]));
 
   swfc.add(new THREE.LineSegments(
     new THREE.EdgesGeometry(geo, 18),
-    new THREE.LineBasicMaterial({ color: 0xc2d8ea, transparent: true, opacity: 0.62 })
+    new THREE.LineBasicMaterial({ color: 0xaac6de, transparent: true, opacity: 0.56 })
   ));
 
+  // 斜め・横フレーム線（前後面）
   const bracePts = [];
   const halfWidthAtY = y => 34 - (24 * (y / 492));
   for (let y = 40; y < 400; y += 60) {
     const w = halfWidthAtY(y) + 0.35;
-    bracePts.push(-w, y, 26.35, w, y, 26.35);
-    bracePts.push(-w, y, -26.35, w, y, -26.35);
+    bracePts.push(-w, y, 26.35, w, y, 26.35, -w, y, -26.35, w, y, -26.35);
     if (y + 60 <= 400) {
       const w2 = halfWidthAtY(y + 60) + 0.35;
-      bracePts.push(-w, y, 26.35, w2, y + 60, 26.35);
-      bracePts.push(w, y, 26.35, -w2, y + 60, 26.35);
-      bracePts.push(-w, y, -26.35, w2, y + 60, -26.35);
-      bracePts.push(w, y, -26.35, -w2, y + 60, -26.35);
+      bracePts.push(-w, y, 26.35, w2, y + 60, 26.35, w, y, 26.35, -w2, y + 60, 26.35);
+      bracePts.push(-w, y, -26.35, w2, y + 60, -26.35, w, y, -26.35, -w2, y + 60, -26.35);
     }
   }
   const braceGeo = new THREE.BufferGeometry();
   braceGeo.setAttribute('position', new THREE.Float32BufferAttribute(bracePts, 3));
-  swfc.add(new THREE.LineSegments(braceGeo, new THREE.LineBasicMaterial({ color: 0xb2cde4, transparent: true, opacity: 0.50 })));
+  swfc.add(new THREE.LineSegments(braceGeo, new THREE.LineBasicMaterial({ color: 0xa2c0da, transparent: true, opacity: 0.44 })));
+
+  // 台形開口部の内縁に青白〜暖白の建築照明アクセント
+  const holeGlowMat = new THREE.MeshBasicMaterial({ color: makeGlowColor(0xdbeeff, 1.35), toneMapped: false });
+  [26.15, -26.15].forEach(zPos => {
+    addStrut(swfc, [-13, 405, zPos], [13, 405, zPos], 0.55, 0.55, holeGlowMat);
+    addStrut(swfc, [13, 405, zPos], [8, 470, zPos], 0.45, 0.45, holeGlowMat);
+    addStrut(swfc, [8, 470, zPos], [-8, 470, zPos], 0.55, 0.55, holeGlowMat);
+    addStrut(swfc, [-8, 470, zPos], [-13, 405, zPos], 0.45, 0.45, holeGlowMat);
+  });
 
   addBeacon(swfc, -9.5, 493, 0, 1.0, 0.5);
   addBeacon(swfc, 9.5, 493, 0, 1.0, 2.0);
   swfc.position.set(284, 0, -177);
+  swfc.rotation.y = SWFC_ROT_Y;
   scene.add(swfc);
 }
 
 // =========================================================
-// 4. 金茂大厦（132, 0, -251）仏塔セットバック・縦金属フィン・クラウン尖塔
+// 4. 金茂大厦（132, 0, -251）仏塔セットバック＋頂上クラウンの暖色照明
 // =========================================================
 function makeJinMaoMaterial(){
   const W = 512, H = 512;
@@ -1331,7 +1522,7 @@ function makeJinMaoMaterial(){
   const ge = emiC.getContext('2d');
   const r = mulberry32(777);
 
-  gc.fillStyle = '#3c4a58';
+  gc.fillStyle = '#435262';
   gc.fillRect(0, 0, W, H);
   ge.fillStyle = '#000';
   ge.fillRect(0, 0, W, H);
@@ -1343,20 +1534,15 @@ function makeJinMaoMaterial(){
     for (let col = 0; col < cols; col++) {
       if (r() < 0.08 * fLit) {
         const wc = r() > 0.4 ? '#ead0a0' : '#dce3e9';
-        gc.fillStyle = wc;
-        gc.fillRect(col * cw + 4, row * rh + 6, cw - 8, rh - 12);
-        ge.fillStyle = wc;
-        ge.fillRect(col * cw + 4, row * rh + 6, cw - 8, rh - 12);
+        gc.fillStyle = wc; gc.fillRect(col * cw + 4, row * rh + 6, cw - 8, rh - 12);
+        ge.fillStyle = wc; ge.fillRect(col * cw + 4, row * rh + 6, cw - 8, rh - 12);
       }
     }
-    gc.fillStyle = '#9aa1a4';
-    gc.fillRect(0, row * rh, W, 3);
+    gc.fillStyle = '#9aa1a4'; gc.fillRect(0, row * rh, W, 3);
   }
   for (let col = 0; col < cols; col++) {
-    gc.fillStyle = '#cfc3a7';
-    gc.fillRect(col * cw, 0, 5, H);
-    gc.fillStyle = '#8b816f';
-    gc.fillRect(col * cw + 5, 0, 2, H);
+    gc.fillStyle = '#cfc3a7'; gc.fillRect(col * cw, 0, 5, H);
+    gc.fillStyle = '#8b816f'; gc.fillRect(col * cw + 5, 0, 2, H);
   }
   const map = new THREE.CanvasTexture(colC);
   const emi = new THREE.CanvasTexture(emiC);
@@ -1365,21 +1551,19 @@ function makeJinMaoMaterial(){
     t.repeat.set(1.2, 0.9);
     t.colorSpace = THREE.SRGBColorSpace;
   });
-  return new THREE.MeshStandardMaterial({
-    map,
-    emissive: 0xffffff,
-    emissiveMap: emi,
-    emissiveIntensity: 0.30,
-    roughness: 0.28,
-    metalness: 0.72,
-    envMapIntensity: 1.48
-  });
+  return applyPseudoAO(new THREE.MeshStandardMaterial({
+    map, emissive: 0xffffff, emissiveMap: emi, emissiveIntensity: 0.32,
+    roughness: 0.28, metalness: 0.72, envMapIntensity: 1.5
+  }), 20.0, 0.66);
 }
 {
   const jm = new THREE.Group();
   const finMat = makeJinMaoMaterial();
   const metalTrimMat = new THREE.MeshStandardMaterial({
     color: 0xd4c8ae, roughness: 0.24, metalness: 0.80, envMapIntensity: 1.55
+  });
+  const crownGlowMat = new THREE.MeshStandardMaterial({
+    color: 0xf4dca8, emissive: 0xffc878, emissiveIntensity: 0.95, roughness: 0.3, metalness: 0.45
   });
 
   const weights = [];
@@ -1390,34 +1574,30 @@ function makeJinMaoMaterial(){
   for (let i = 0; i < 13; i++) {
     const h = (weights[i] / wSum) * shaftTotalH;
     const b1 = new THREE.Mesh(new THREE.BoxGeometry(curW, h, curW * 0.70), finMat);
-    b1.position.y = curY + h * 0.5;
-    jm.add(b1);
+    b1.position.y = curY + h * 0.5; jm.add(b1);
     const b2 = new THREE.Mesh(new THREE.BoxGeometry(curW * 0.70, h, curW), finMat);
-    b2.position.y = curY + h * 0.5;
-    jm.add(b2);
-    const rim = new THREE.Mesh(new THREE.BoxGeometry(curW * 0.90, 1.8, curW * 0.90), metalTrimMat);
-    rim.position.y = curY + h - 0.9;
-    jm.add(rim);
-    curY += h;
-    curW *= 0.935;
+    b2.position.y = curY + h * 0.5; jm.add(b2);
+    const rim = new THREE.Mesh(new THREE.BoxGeometry(curW * 0.90, 1.8, curW * 0.90), i >= 11 ? crownGlowMat : metalTrimMat);
+    rim.position.y = curY + h - 0.9; jm.add(rim);
+    curY += h; curW *= 0.935;
   }
 
+  // 頂上クラウン＋控えめな暖色ライトアップアクセント＋尖塔
   const crownBase = new THREE.Mesh(new THREE.BoxGeometry(curW * 0.92, 16, curW * 0.92), metalTrimMat);
-  crownBase.position.y = curY + 8;
-  jm.add(crownBase);
-  const crownMid = new THREE.Mesh(new THREE.BoxGeometry(curW * 0.62, 14, curW * 0.62), metalTrimMat);
-  crownMid.position.y = curY + 23;
-  jm.add(crownMid);
+  crownBase.position.y = curY + 8; jm.add(crownBase);
+  const crownGlowCore = new THREE.Mesh(new THREE.BoxGeometry(curW * 0.72, 12, curW * 0.72), crownGlowMat);
+  crownGlowCore.position.y = curY + 19; jm.add(crownGlowCore);
+  const crownMid = new THREE.Mesh(new THREE.BoxGeometry(curW * 0.58, 12, curW * 0.58), metalTrimMat);
+  crownMid.position.y = curY + 25; jm.add(crownMid);
   for (let i = 0; i < 8; i++) {
     const a = i * Math.PI / 4;
     const rib = new THREE.Mesh(new THREE.BoxGeometry(1.4, 24, 1.4), metalTrimMat);
     rib.position.set(Math.cos(a) * curW * 0.42, curY + 20, Math.sin(a) * curW * 0.42);
     jm.add(rib);
   }
-  const spireH = 420.5 - (curY + 30);
+  const spireH = 420.5 - (curY + 31);
   const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 3.2, spireH, 10), metalTrimMat);
-  spire.position.y = curY + 30 + spireH * 0.5;
-  jm.add(spire);
+  spire.position.y = curY + 31 + spireH * 0.5; jm.add(spire);
   addBeacon(jm, 0, 421.5, 0, 1.1, 1.8);
 
   jm.position.set(132, 0, -251);
@@ -1425,7 +1605,7 @@ function makeJinMaoMaterial(){
 }
 
 // =========================================================
-// スタイリッシュなグライダー（細身胴体・後退角＆上反角翼・T字尾翼・キャノピー）
+// スタイリッシュなグライダー（細身胴体・後退角＆上反角翼・T字尾翼）
 // =========================================================
 const glider = new THREE.Group();
 {
@@ -1435,113 +1615,180 @@ const glider = new THREE.Group();
     color: 0x1a2838, roughness: 0.08, metalness: 0.55, clearcoat: 1.0, clearcoatRoughness: 0.06, envMapIntensity: 1.5
   });
 
-  // 流線型の細長い胴体（機首は -Z）
   const fwdNose = new THREE.Mesh(new THREE.ConeGeometry(0.42, 2.0, 14), accentMat);
-  fwdNose.rotation.x = -Math.PI / 2;
-  fwdNose.position.z = -3.4;
-  glider.add(fwdNose);
-
+  fwdNose.rotation.x = -Math.PI / 2; fwdNose.position.z = -3.4; glider.add(fwdNose);
   const fuselageMid = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.44, 2.4, 14), whiteMat);
-  fuselageMid.rotation.x = Math.PI / 2;
-  fuselageMid.position.z = -1.2;
-  glider.add(fuselageMid);
-
+  fuselageMid.rotation.x = Math.PI / 2; fuselageMid.position.z = -1.2; glider.add(fuselageMid);
   const tailBoom = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.38, 4.4, 12), whiteMat);
-  tailBoom.rotation.x = Math.PI / 2;
-  tailBoom.position.z = 2.15;
-  glider.add(tailBoom);
-
-  // キャノピー（コックピット部）
+  tailBoom.rotation.x = Math.PI / 2; tailBoom.position.z = 2.15; glider.add(tailBoom);
   const canopy = new THREE.Mesh(new THREE.SphereGeometry(0.39, 14, 10), canopyMat);
-  canopy.scale.set(0.86, 0.72, 2.55);
-  canopy.position.set(0, 0.24, -1.75);
-  glider.add(canopy);
+  canopy.scale.set(0.86, 0.72, 2.55); canopy.position.set(0, 0.24, -1.75); glider.add(canopy);
 
-  // 主翼（後退角 + 上反角 + ウイングレット）
   const wingGeo = new THREE.BoxGeometry(7.8, 0.14, 1.08);
   const tipGeo = new THREE.BoxGeometry(0.12, 0.68, 0.58);
   [-1, 1].forEach(side => {
     const wg = new THREE.Group();
     wg.rotation.order = 'YXZ';
-    wg.rotation.y = side * -0.13; // 左右とも後方(+Z)へ後退
-    wg.rotation.z = side * 0.065; // 左右とも上方(+Y)へ上反
+    wg.rotation.y = side * -0.13;
+    wg.rotation.z = side * 0.065;
     wg.position.set(0, 0.10, -0.35);
-
-    const wMesh = new THREE.Mesh(wingGeo, whiteMat);
-    wMesh.position.x = side * 3.9;
-    wg.add(wMesh);
-
-    const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.16, 1.06), accentMat);
-    stripe.position.x = side * 7.2;
-    wg.add(stripe);
-
-    const winglet = new THREE.Mesh(tipGeo, accentMat);
-    winglet.position.set(side * 7.75, 0.30, 0.12);
-    winglet.rotation.z = side * -0.18;
-    wg.add(winglet);
-
+    const wMesh = new THREE.Mesh(wingGeo, whiteMat); wMesh.position.x = side * 3.9; wg.add(wMesh);
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.16, 1.06), accentMat); stripe.position.x = side * 7.2; wg.add(stripe);
+    const winglet = new THREE.Mesh(tipGeo, accentMat); winglet.position.set(side * 7.75, 0.30, 0.12); winglet.rotation.z = side * -0.18; wg.add(winglet);
     glider.add(wg);
   });
 
-  // T字尾翼（後退した垂直尾翼 + 水平尾翼）
   const vTail = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.55, 1.05), whiteMat);
-  vTail.position.set(0, 0.80, 4.10);
-  vTail.rotation.x = 0.22;
-  glider.add(vTail);
-
+  vTail.position.set(0, 0.80, 4.10); vTail.rotation.x = 0.22; glider.add(vTail);
   const vTip = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.32, 0.88), accentMat);
-  vTip.position.set(0, 1.52, 4.28);
-  glider.add(vTip);
-
+  vTip.position.set(0, 1.52, 4.28); glider.add(vTip);
   const hTail = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.11, 0.72), whiteMat);
-  hTail.position.set(0, 1.62, 4.30);
-  glider.add(hTail);
+  hTail.position.set(0, 1.62, 4.30); glider.add(hTail);
 }
 scene.add(glider);
 
 // =========================================================
-// 初期カメラ（外灘・黄浦江上空から4大ランドマークを重なりゼロ・余裕ありで一望）
+// 操作：引っ張り続け操縦（バーチャルスティック）＋ 矢印/WASD
 // =========================================================
-// 数学確認（16:9, FOV=62, 巡航 pitch=-0.025）:
-//   東方明珠塔:   x=-0.311(±0.029) topY=+0.485 dist= 837m
-//   金茂大厦:     x=-0.003(±0.022) topY=+0.349 dist=1133m
-//   環球金融中心: x=+0.076(±0.022) topY=+0.433 dist=1253m
-//   上海中心大厦: x=+0.160(±0.030) topY=+0.696 dist=1054m
+const stickEl = document.getElementById('stick');
+const knobEl = document.getElementById('stick-knob');
+const DEAD_ZONE = 10;   // px
+const MAX_RADIUS = 110; // px
+const KNOB_MAX = 42;    // 表示上の最大移動量 px
+
 let heading = 1.346, pitch = -0.025, speed = 36;
 let pos = new THREE.Vector3(-950, 330, 0);
-let dragging = false, lastX = 0, lastY = 0, turn = 0, climb = 0;
 
-addEventListener('pointerdown', e => { dragging = true; lastX = e.clientX; lastY = e.clientY; });
-addEventListener('pointerup', () => { dragging = false; turn = 0; climb = 0; });
-addEventListener('pointermove', e => {
-  if (!dragging) return;
-  turn = THREE.MathUtils.clamp((e.clientX - lastX) / 45, -1, 1);
-  climb = THREE.MathUtils.clamp((e.clientY - lastY) / 90, -1, 1);
-  lastX = e.clientX; lastY = e.clientY;
+let dragging = false, activePointerId = null;
+let anchorX = 0, anchorY = 0;
+let ptrTurn = 0, ptrClimb = 0;
+let turn = 0, climb = 0, roll = 0;
+const keys = new Set();
+
+function resetPointer(){
+  dragging = false;
+  activePointerId = null;
+  ptrTurn = 0;
+  ptrClimb = 0;
+  stickEl.style.display = 'none';
+}
+function updateStickInput(clientX, clientY){
+  const dx = clientX - anchorX;
+  const dy = clientY - anchorY;
+  const dist = Math.hypot(dx, dy);
+  if (dist <= DEAD_ZONE) {
+    ptrTurn = 0;
+    ptrClimb = 0;
+    knobEl.style.transform = 'translate(0px, 0px)';
+    return;
+  }
+  const clamped = Math.min(dist, MAX_RADIUS);
+  const norm = (clamped - DEAD_ZONE) / (MAX_RADIUS - DEAD_ZONE);
+  const ux = dx / dist, uy = dy / dist;
+  // 右へ引っ張る(dx>0) => +turn(右旋回), 上へ引っ張る(dy<0) => +climb(上昇)
+  ptrTurn = ux * norm;
+  ptrClimb = -uy * norm;
+  const visualR = (clamped / MAX_RADIUS) * KNOB_MAX;
+  knobEl.style.transform = `translate(${(ux * visualR).toFixed(1)}px, ${(uy * visualR).toFixed(1)}px)`;
+}
+
+addEventListener('pointerdown', e => {
+  if (dragging) return;
+  dragging = true;
+  activePointerId = e.pointerId;
+  anchorX = e.clientX;
+  anchorY = e.clientY;
+  ptrTurn = 0;
+  ptrClimb = 0;
+  stickEl.style.left = `${anchorX}px`;
+  stickEl.style.top = `${anchorY}px`;
+  stickEl.style.display = 'block';
+  knobEl.style.transform = 'translate(0px, 0px)';
 });
+addEventListener('pointermove', e => {
+  if (!dragging || e.pointerId !== activePointerId) return;
+  updateStickInput(e.clientX, e.clientY);
+});
+addEventListener('pointerup', e => { if (e.pointerId === activePointerId) resetPointer(); });
+addEventListener('pointercancel', e => { if (e.pointerId === activePointerId) resetPointer(); });
+addEventListener('blur', () => { resetPointer(); keys.clear(); });
 
+addEventListener('keydown', e => {
+  if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'KeyA', 'KeyD', 'KeyW', 'KeyS'].includes(e.code)) {
+    keys.add(e.code);
+    e.preventDefault();
+  }
+});
+addEventListener('keyup', e => { keys.delete(e.code); });
+
+// =========================================================
+// アニメーションループ
+// =========================================================
 const clock = new THREE.Clock();
 let elapsed = 0;
+const tmpPt = new THREE.Vector3(), tmpTan = new THREE.Vector3(), tmpSide = new THREE.Vector3();
+
 function animate(){
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.05);
   elapsed += dt;
 
-  // 黄浦江のさざ波アニメーション
+  // 黄浦江のさざ波・縦揺らぎ反射
   waterBump.offset.x = elapsed * 0.010;
   waterBump.offset.y = elapsed * 0.005;
+  waterShimmer.offset.x = Math.sin(elapsed * 0.25) * 0.025;
+  waterShimmer.offset.y = elapsed * 0.012;
 
   // 航空障害灯の点滅
   for (let i = 0; i < beaconMeshes.length; i++) {
     const bm = beaconMeshes[i];
     const on = Math.sin(elapsed * 2.8 + bm.userData.phase) > 0.15;
-    bm.material.color.setHex(on ? 0xff2c2c : 0x451212);
+    bm.material.color.copy(on ? makeGlowColor(0xff2c2c, 1.9) : new THREE.Color(0x3a1010));
   }
 
-  heading -= turn * dt * 0.85;
-  pitch = THREE.MathUtils.clamp(pitch + climb * dt * 0.45, -0.42, 0.34);
-  if (!dragging) pitch += (-0.025 - pitch) * dt * 0.65;
-  speed = THREE.MathUtils.clamp(speed + (-pitch) * 55 * dt - 2.2 * dt, 24, 78);
+  // 観光船・フェリーの往復航行
+  for (let i = 0; i < boats.length; i++) {
+    const b = boats[i];
+    b.t += b.dir * b.speed * dt;
+    if (b.t > 0.94) { b.t = 0.94; b.dir = -1; }
+    if (b.t < 0.06) { b.t = 0.06; b.dir = 1; }
+    riverCurve.getPoint(b.t, tmpPt);
+    riverCurve.getTangent(b.t, tmpTan);
+    tmpSide.set(-tmpTan.z, 0, tmpTan.x).normalize();
+    b.mesh.position.set(
+      tmpPt.x + tmpSide.x * b.laneOffset,
+      0.0,
+      tmpPt.z + tmpSide.z * b.laneOffset
+    );
+    const fx = tmpTan.x * b.dir, fz = tmpTan.z * b.dir;
+    b.mesh.rotation.y = Math.atan2(fx, fz);
+  }
+
+  // 入力合成（引っ張りスティック + キーボード）
+  let keyTurn = 0, keyClimb = 0;
+  if (keys.has('ArrowLeft') || keys.has('KeyA')) keyTurn -= 1;
+  if (keys.has('ArrowRight') || keys.has('KeyD')) keyTurn += 1;
+  if (keys.has('ArrowUp') || keys.has('KeyW')) keyClimb += 1;
+  if (keys.has('ArrowDown') || keys.has('KeyS')) keyClimb -= 1;
+
+  const targetTurn = THREE.MathUtils.clamp(ptrTurn + keyTurn, -1, 1);
+  const targetClimb = THREE.MathUtils.clamp(ptrClimb + keyClimb, -1, 1);
+
+  const smooth = 1 - Math.exp(-7.5 * dt);
+  turn += (targetTurn - turn) * smooth;
+  climb += (targetClimb - climb) * smooth;
+
+  // 符号確認済み：右入力(+turn) => heading増加(右旋回) & roll減少(右翼が下がる)
+  heading += turn * dt * 0.92;
+  if (Math.abs(targetClimb) > 0.001 || Math.abs(climb) > 0.01) {
+    pitch = THREE.MathUtils.clamp(pitch + climb * dt * 0.52, -0.40, 0.34);
+  } else {
+    pitch = THREE.MathUtils.lerp(pitch, -0.025, 1 - Math.exp(-1.1 * dt));
+  }
+  const targetRoll = -turn * 0.56;
+  roll += (targetRoll - roll) * (1 - Math.exp(-8.5 * dt));
+
+  speed = THREE.MathUtils.clamp(speed + (-pitch) * 52 * dt - 2.0 * dt, 24, 78);
 
   const dir = new THREE.Vector3(
     Math.sin(heading) * Math.cos(pitch),
@@ -1558,15 +1805,16 @@ function animate(){
   glider.position.copy(pos);
   glider.rotation.order = 'YXZ';
   glider.rotation.y = -heading;
-  glider.rotation.x = pitch * 1.6;
-  glider.rotation.z = turn * 0.75;
+  glider.rotation.x = pitch * 1.45;
+  glider.rotation.z = roll;
 
   const back = new THREE.Vector3(Math.sin(heading), 0, -Math.cos(heading)).multiplyScalar(-44);
   camera.position.copy(pos).add(back);
   camera.position.y += 13;
   camera.lookAt(pos.x + dir.x * 60, pos.y + dir.y * 60, pos.z + dir.z * 60);
 
-  renderer.render(scene, camera);
+  if (composer) composer.render();
+  else renderer.render(scene, camera);
 }
 animate();
 
@@ -1574,16 +1822,19 @@ addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
+  if (composer) composer.setSize(innerWidth, innerHeight);
 });
 
 console.info('Shanghai Glider loaded:', {
   totalBuildings: buildings.length,
   excludedLandmarkBuildings: excludedCount,
+  dummyCityCount,
+  bundLightCount,
+  boatCount: boats.length,
   roadExcludedSubSegs,
   streetLampCount,
-  parapetInstances: parapetTransforms.length,
-  roofUnitInstances: hvacTransforms.length,
-  beacons: beaconMeshes.length
+  swfcRotationDeg: Math.round(SWFC_ROT_Y * 180 / Math.PI),
+  bloom: BLOOM_CFG
 });
 </script>
 </body>
