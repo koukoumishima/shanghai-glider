@@ -41,6 +41,106 @@ export function buildPearlRing(scene, center){
   return g;
 }
 
+// 4大ランドマークの軽量ネオン装飾(加算発光の細線/バンド)。glb 本体の実座標・高さに合わせる。
+// defs: landmarks.js の LANDMARK_DEFS(x,z,targetHeight,rotDeg)。
+export function buildLandmarkNeon(scene, defs){
+  const glow = (hex, mul) => new THREE.MeshBasicMaterial({
+    color: new THREE.Color(hex).multiplyScalar(mul), toneMapped: false,
+    transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false
+  });
+
+  // --- SWFC: クールブルーの水平 LED ライン(約4m間隔)＋頂部開口エッジ ---
+  {
+    const d = defs.swfc, H = d.targetHeight;
+    const g = new THREE.Group();
+    g.position.set(d.x, 0, d.z);
+    g.rotation.y = THREE.MathUtils.degToRad((d.rotDeg || 0) + (d.yawOffset || 0));
+    const ledMat = glow(0x3fb8ff, 2.2);
+    const halfAt = y => (30 * (1 - y / H) + 2) ; // 下太・上細の台形半幅(概算)
+    const ringGeo = [];
+    for (let y = 30; y < H - 20; y += 4) {       // 約4m間隔
+      const w = halfAt(y);
+      ringGeo.push(makeThinRing(w, y, 1.0));
+    }
+    addMerged(g, ringGeo, ledMat);
+    // 頂部開口部エッジ(横長)を一段明るく
+    const ap = glow(0x8fe0ff, 2.8);
+    addMerged(g, [makeThinRing(halfAt(H*0.9), H*0.9, 1.6)], ap);
+    scene.add(g);
+  }
+
+  // --- Shanghai Tower: 最上部クラウンのシアン〜白金バンド ---
+  {
+    const d = defs.shanghaiTower, H = d.targetHeight;
+    const g = new THREE.Group(); g.position.set(d.x, 0, d.z);
+    const crown = glow(0x9fe6ff, 2.6);
+    const rings = [];
+    for (let k = 0; k < 3; k++) rings.push(makeTorus(26 - k*2, H - 14 - k*10, 0.9));
+    addMerged(g, rings, crown);
+    scene.add(g);
+  }
+
+  // --- Jin Mao: 段差外周のシャンパンゴールド発光バンド ---
+  {
+    const d = defs.jinMao, H = d.targetHeight;
+    const g = new THREE.Group(); g.position.set(d.x, 0, d.z);
+    g.rotation.y = THREE.MathUtils.degToRad((d.rotDeg || 0));
+    const gold = glow(0xffcf7a, 2.2);
+    const bands = [];
+    // 16 段相当のセットバック位置に細い八角リング(下ほど太い)
+    for (let i = 0; i < 14; i++) {
+      const t = i / 14;
+      const y = 20 + t * (H - 60);
+      const r = 30 * (1 - t * 0.55);
+      bands.push(makeOctRing(r, y, 0.8));
+    }
+    // 尖塔クラウン
+    bands.push(makeOctRing(6, H - 30, 1.2));
+    addMerged(g, bands, gold);
+    scene.add(g);
+  }
+}
+
+// 薄い矩形リング(XZ 平面, 半幅 w, 高さ y, 太さ t) の position 配列を返す
+function makeThinRing(w, y, t){
+  const pos = [];
+  const pts = [[-w,-w],[w,-w],[w,w],[-w,w]];
+  for (let i = 0; i < 4; i++) {
+    const [ax, az] = pts[i], [bx, bz] = pts[(i+1)%4];
+    pos.push(ax, y-t, az,  bx, y-t, bz,  bx, y+t, bz,
+             ax, y-t, az,  bx, y+t, bz,  ax, y+t, az);
+  }
+  return pos;
+}
+function makeOctRing(r, y, t){
+  const pos = []; const N = 8;
+  for (let i = 0; i < N; i++) {
+    const a0 = i/N*Math.PI*2, a1 = (i+1)/N*Math.PI*2;
+    const ax = Math.cos(a0)*r, az = Math.sin(a0)*r, bx = Math.cos(a1)*r, bz = Math.sin(a1)*r;
+    pos.push(ax, y-t, az,  bx, y-t, bz,  bx, y+t, bz,
+             ax, y-t, az,  bx, y+t, bz,  ax, y+t, az);
+  }
+  return pos;
+}
+function makeTorus(r, y, t){
+  const pos = []; const N = 40;
+  for (let i = 0; i < N; i++) {
+    const a0 = i/N*Math.PI*2, a1 = (i+1)/N*Math.PI*2;
+    const ax = Math.cos(a0)*r, az = Math.sin(a0)*r, bx = Math.cos(a1)*r, bz = Math.sin(a1)*r;
+    pos.push(ax, y-t, az,  bx, y-t, bz,  bx, y+t, bz,
+             ax, y-t, az,  bx, y+t, bz,  ax, y+t, az);
+  }
+  return pos;
+}
+function addMerged(group, posArrays, mat){
+  const all = [];
+  for (const p of posArrays) for (const v of p) all.push(v);
+  if (all.length === 0) return;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(all, 3));
+  group.add(new THREE.Mesh(g, mat));
+}
+
 // 外灘の黄金ライトアップ遊歩道 & 東岸の公園緑地帯
 export function buildShorefront(scene, river){
   const { getRiverEdgesAtZ } = river;

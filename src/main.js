@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { buildEnvironment, ACTIVE } from './environment.js';
 import { configureRenderer, initBloom, BLOOM_CFG } from './postfx.js';
 import { buildRiver } from './river.js';
-import { buildShorefront, buildBoats, buildDummyCity, buildPearlRing } from './scenery.js';
+import { buildShorefront, buildBoats, buildDummyCity, buildPearlRing, buildLandmarkNeon } from './scenery.js';
 import { buildRoadsOsm } from './roadsOsm.js';
 import { buildParks } from './parks.js';
 import { buildBuildingsOsm } from './buildingsOsm.js';
@@ -65,6 +65,8 @@ const dummyInfo = buildDummyCity(scene, river);
 const landmarkInfo = await buildLandmarks(scene, renderer);
 // 明珠環島(東方明珠塔の足元の円形歩道橋)
 buildPearlRing(scene, [LANDMARK_DEFS.pearl.x, LANDMARK_DEFS.pearl.z]);
+// 4大ランドマークの軽量ネオン装飾(SWFC水平LED/上海中心クラウン/金茂ゴールド帯)
+buildLandmarkNeon(scene, LANDMARK_DEFS);
 // 追加の外部建築(assets/models/extras.json。未配置なら何もしない)。
 const { buildExtraModels } = await import('./glbLoader.js');
 const extraCredits = await buildExtraModels(scene, renderer);
@@ -98,6 +100,14 @@ function animate(){
   if (river.waterMat) {
     river.waterMat.uniforms.uTime.value = elapsed;
     river.waterMat.uniforms.uCamPos.value.copy(camera.position);
+  }
+
+  // 東方明珠塔の球体: ピンク→紫→シアンへゆっくり色相シフト
+  if (landmarkInfo.hueMats && landmarkInfo.hueMats.length) {
+    const hue = (0.92 + 0.18 * Math.sin(elapsed * 0.12)) % 1.0; // ~マゼンタ〜シアン帯
+    for (const m of landmarkInfo.hueMats) {
+      if (m.emissive && m.emissive.setHSL) m.emissive.setHSL(hue, 0.85, 0.6);
+    }
   }
 
   // 航空障害灯（点滅＋距離減衰）

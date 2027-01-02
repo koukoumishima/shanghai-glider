@@ -134,6 +134,7 @@ function normalize(root, def, renderer){
   //     tint                color 乗算(暗化しうるので既定では使わない)
   const seenMats = new Set();
   const matLog = [];
+  const hueMats = [];   // redGlowHueShift 対象(ループで色相を回す)
   root.traverse(obj => {
     if (obj.isMesh) {
       obj.castShadow = true;
@@ -175,7 +176,7 @@ function normalize(root, def, renderer){
           if (hsl.s < 0.25 && hsl.l < 0.30) m.color.setHSL(hsl.h, hsl.s, 0.42);
         }
         // ライトアップ持ち上げ。map があるものは emissiveMap に流用して立体感を保つ。
-        // map が無い均一マットは全面ベタ発光で影が飛ぶので弱め(0.35)。赤球は保護(発光させない)。
+        // map が無い均一マットは全面ベタ発光で影が飛ぶので弱め(0.35)。赤球は別途 redGlow で扱う。
         if (def.emissiveBoost != null && 'emissive' in m && m.emissive && !isReddish) {
           const hasMap = !!m.map;
           m.emissive.set(def.emissiveTint != null ? def.emissiveTint : '#ffffff');
@@ -183,6 +184,14 @@ function normalize(root, def, renderer){
           if ('emissiveIntensity' in m) {
             m.emissiveIntensity = def.emissiveBoost * (hasMap ? 1 : 0.35);
           }
+        }
+        // 赤球ネオン発光(pearl): reddish マテリアルを自己発光させる。hueShift 有効なら
+        // ループで色相を回すため userData.hueMats に収集。
+        if (def.redGlow != null && isReddish && 'emissive' in m && m.emissive) {
+          m.emissive.set(def.redGlowTint != null ? def.redGlowTint : '#ff3d7a');
+          if ('emissiveIntensity' in m) m.emissiveIntensity = def.redGlow;
+          if (m.map && !m.emissiveMap) m.emissiveMap = m.map;
+          if (def.redGlowHueShift) hueMats.push(m);
         }
         m.needsUpdate = true;
 
@@ -213,9 +222,11 @@ function normalize(root, def, renderer){
     centerAfter: { x: +fcenter.x.toFixed(1), y: +fcenter.y.toFixed(1), z: +fcenter.z.toFixed(1) },
     transparentMaterials: glassReport,
     materials: matLog,
+    redGlowMats: hueMats.length,
   });
 
   group.position.set(def.x, 0, def.z);
+  if (hueMats.length > 0) group.userData.hueMats = hueMats;  // ループで色相シフト
   return group;
 }
 

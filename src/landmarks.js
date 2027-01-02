@@ -18,9 +18,9 @@ import { addBeacon } from './beacons.js';
 export const LANDMARK_DEFS = {
   pearl:         { x: -450.5, z: -766.6, excludeR: 65, rotDeg: 0,
                    modelPath: 'assets/models/pearl.glb',          targetHeight: 468,   yawOffset: 0,
-                   // 夜景: 赤球は isReddish 保護で発光させず映えるトーンを維持。
-                   // 柱・脚(低彩度/非赤)のみ明度底上げ＋弱い暖色 emissive。envScale で夜空反射。
-                   liftDarkColor: true, emissiveBoost: 0.08, emissiveTint: '#f2d8c2', envScale: 1.1,
+                   // 夜景: 赤球をピンク〜マゼンタで自己発光(ゆっくり色相シフト)。柱脚は白金寄り。
+                   liftDarkColor: true, emissiveBoost: 0.1, emissiveTint: '#e8e2d2', envScale: 1.1,
+                   redGlow: 0.9, redGlowTint: '#ff3d7a', redGlowHueShift: true,
                    credit: '"Oriental Pearl Shanghai" by Drosovila (CC BY-NC)' },
   shanghaiTower: { x: 119.1,  z: -63.9,  excludeR: 40, rotDeg: 130.6,
                    modelPath: 'assets/models/shanghai_tower.glb', targetHeight: 632,   yawOffset: 0,
@@ -79,7 +79,7 @@ const CODE_BUILDERS = {
 // 戻り値: 読み込み結果サマリ(どれが glb / code か、追加モデルのクレジット)。
 export async function buildLandmarks(scene, renderer){
   const { loadLandmarkModel } = await import('./glbLoader.js');
-  const summary = { glb: [], code: [], credits: [] };
+  const summary = { glb: [], code: [], credits: [], hueMats: [] };
   await Promise.all(Object.entries(LANDMARK_DEFS).map(async ([name, def]) => {
     let group = null;
     if (def.modelPath) {
@@ -88,6 +88,7 @@ export async function buildLandmarks(scene, renderer){
     if (group) {
       summary.glb.push(name);
       if (group.userData.credit) summary.credits.push(group.userData.credit);
+      if (group.userData.hueMats) summary.hueMats.push(...group.userData.hueMats);
     } else {
       // フォールバック: コードモデルを原点に生成し、実座標へ配置。
       group = CODE_BUILDERS[name]();
