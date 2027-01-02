@@ -7,10 +7,11 @@ import * as THREE from 'three';
 import { buildEnvironment, ACTIVE } from './environment.js';
 import { configureRenderer, initBloom, BLOOM_CFG } from './postfx.js';
 import { buildRiver } from './river.js';
-import { buildShorefront, buildBoats, buildDummyCity } from './scenery.js';
-import { buildRoads } from './roads.js';
+import { buildShorefront, buildBoats, buildDummyCity, buildPearlRing, buildLandmarkNeon } from './scenery.js';
+import { buildRoadsOsm } from './roadsOsm.js';
+import { buildParks } from './parks.js';
 import { buildBuildingsOsm } from './buildingsOsm.js';
-import { buildLandmarks, SWFC_ROT_Y } from './landmarks.js';
+import { buildLandmarks, SWFC_ROT_Y, LANDMARK_DEFS } from './landmarks.js';
 import { buildGlider } from './glider.js';
 import { createControls } from './controls.js';
 import { updateBeacons } from './beacons.js';
@@ -26,6 +27,19 @@ document.body.appendChild(renderer.domElement);
 let composer = null;
 initBloom(renderer, scene, camera).then(c => { composer = c; });
 
+// 追加 .glb モデルのライセンス/作者表記をクレジット欄(#credit)へ追記する。
+// © OpenStreetMap contributors の下に小さく列挙(重複は除く)。
+function addModelCredits(credits){
+  const uniq = [...new Set((credits || []).filter(Boolean))];
+  if (uniq.length === 0) return;
+  const el = document.getElementById('credit');
+  if (!el) return;
+  const div = document.createElement('div');
+  div.style.cssText = 'margin-top:2px;opacity:.82;font-size:10px';
+  div.textContent = 'Models: ' + uniq.join(' / ');
+  el.appendChild(div);
+}
+
 // ---- 環境（空・霧・ライト・地面）------------------------------------------
 buildEnvironment(scene, renderer, ACTIVE);
 renderer.toneMappingExposure = ACTIVE.toneExposure;
@@ -37,8 +51,9 @@ const river = await buildRiver(scene);
 const shorefrontInfo = buildShorefront(scene, river);
 const boats = buildBoats(scene);
 
-// ---- 道路 ------------------------------------------------------------------
-const roadInfo = await buildRoads(scene, river);
+// ---- 道路(OSM: highway種別/lanes/bridge) & 公園・緑地(OSM) ----------------
+const roadInfo = await buildRoadsOsm(scene, river);
+const parkInfo = await buildParks(scene, river);
 
 // ---- 一般ビル（Step 2-B-①: OSM タグ付き buildings_osm.json へ差し替え）----
 // ★ 外灘演出の後に実行(共有乱数 rand の消費順を維持)
@@ -46,7 +61,17 @@ const buildingInfo = await buildBuildingsOsm(scene, river);
 
 // ---- 遠景ダミー街区 & 4大ランドマーク -------------------------------------
 const dummyInfo = buildDummyCity(scene, river);
-buildLandmarks(scene);
+// .glb があれば差し替え、無ければコードモデルへ自動フォールバック。
+const landmarkInfo = await buildLandmarks(scene, renderer);
+// 明珠環島(東方明珠塔の足元の円形歩道橋)
+buildPearlRing(scene, [LANDMARK_DEFS.pearl.x, LANDMARK_DEFS.pearl.z]);
+// 4大ランドマークの軽量ネオン装飾(SWFC水平LED/上海中心クラウン/金茂ゴールド帯)
+buildLandmarkNeon(scene, LANDMARK_DEFS);
+// 追加の外部建築(assets/models/extras.json。未配置なら何もしない)。
+const { buildExtraModels } = await import('./glbLoader.js');
+const extraCredits = await buildExtraModels(scene, renderer);
+// 追加モデルのライセンス/作者表記をクレジット欄へ追記(CC BY 等)。
+addModelCredits([...landmarkInfo.credits, ...extraCredits]);
 
 // ---- グライダー ------------------------------------------------------------
 const glider = buildGlider(scene);
@@ -65,17 +90,37 @@ let turn = 0, climb = 0, roll = 0;
 const clock = new THREE.Clock();
 let elapsed = 0;
 const tmpPt = new THREE.Vector3(), tmpTan = new THREE.Vector3(), tmpSide = new THREE.Vector3();
+const _beaconOn = new THREE.Color(0xff2a2a); // 屋上航空障害灯の基準色(赤)
+const carRibbons = roadInfo.cars;            // 走行車の光リボン({update(dt)} or null)
 
 function animate(){
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.05);
   elapsed += dt;
 
-  // 黄浦江のさざ波・縦揺らぎ反射
-  river.waterBump.offset.x = elapsed * 0.010;
-  river.waterBump.offset.y = elapsed * 0.005;
-  river.waterShimmer.offset.x = Math.sin(elapsed * 0.25) * 0.025;
-  river.waterShimmer.offset.y = elapsed * 0.012;
+  // 黄浦江の夜景水面シェーダ: 時間とカメラ位置を更新(さざ波・Fresnel・ネオン反射)
+  if (river.waterMat) {
+    river.waterMat.uniforms.uTime.value = elapsed;
+    river.waterMat.uniforms.uCamPos.value.copy(camera.position);
+  }
+
+  // 東方明珠塔の球体: ピンク→紫→シアンへゆっくり色相シフト
+  if (landmarkInfo.hueMats && landmarkInfo.hueMats.length) {
+    const hue = (0.92 + 0.18 * Math.sin(elapsed * 0.12)) % 1.0; // ~マゼンタ〜シアン帯
+    for (const m of landmarkInfo.hueMats) {
+      if (m.emissive && m.emissive.setHSL) m.emissive.setHSL(hue, 0.85, 0.6);
+    }
+  }
+
+  // メディアファサードの流れるグラデーション
+  if (scene.userData.mediaFacadeMat) scene.userData.mediaFacadeMat.uniforms.uTime.value = elapsed;
+  // 屋上航空障害灯のゆっくり明滅
+  if (buildingInfo.beaconMesh && buildingInfo.beaconMesh.mat) {
+    const on = (Math.sin(elapsed * 1.3) > -0.2);
+    buildingInfo.beaconMesh.mat.color.copy(_beaconOn).multiplyScalar(on ? 1.8 : 0.5);
+  }
+  // 走行車の光リボンを流す
+  if (carRibbons) carRibbons.update(dt);
 
   // 航空障害灯（点滅＋距離減衰）
   updateBeacons(camera, elapsed);
@@ -165,11 +210,25 @@ console.info('Shanghai Glider loaded:', {
   drawnParts: buildingInfo.drawnParts,
   skippedHasPartsParents: buildingInfo.skippedParents,
   excludedLandmarkBuildings: buildingInfo.excludedCount,
+  overriddenBuildings: buildingInfo.overriddenCount,
+  taggedMaterialBuildings: buildingInfo.taggedMatCount,
+  landmarkGlb: landmarkInfo.glb,
+  landmarkCode: landmarkInfo.code,
+  mergedBuildingMeshes: buildingInfo.mergedMeshes,
+  roofShapes: buildingInfo.roofShapes,
+  neonCrowns: buildingInfo.neonCrowns,
+  mediaFacades: buildingInfo.mediaFacades,
+  roofBeacons: buildingInfo.roofBeacons,
   dummyCityCount: dummyInfo.dummyCityCount,
   bundLightCount: shorefrontInfo.bundLightCount,
   boatCount: boats.length,
+  roadCount: roadInfo.roadCount,
+  roadBridges: roadInfo.bridgeCount,
   roadExcludedSubSegs: roadInfo.roadExcludedSubSegs,
   streetLampCount: roadInfo.streetLampCount,
+  carRibbons: carRibbons ? carRibbons.count : 0,
+  parkCount: parkInfo.parkCount,
+  parkTrees: parkInfo.treeCount,
   swfcRotationDeg: Math.round(SWFC_ROT_Y * 180 / Math.PI),
   bloom: BLOOM_CFG
 });

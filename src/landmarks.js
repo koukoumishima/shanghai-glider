@@ -13,20 +13,91 @@ import { addBeacon } from './beacons.js';
 //   swfc: own ~33.6m / 隣接 27.5m(近接) → 38
 //   jinMao: own ~40.3m / 隣接 66.8m → 45
 // rotDeg は OSM フットプリント長辺の向き（B の刷新で実向きに合わせる際の基準）。
+// modelPath: assets/models/*.glb があれば差し替え(無ければコードモデルへ自動フォールバック)。
+// targetHeight: .glb を実寸へ正規化する目標高さ(m)。yawOffset: .glb の向き微調整(度)。
 export const LANDMARK_DEFS = {
-  pearl:         { x: -450.5, z: -766.6, excludeR: 65, rotDeg: 0 },
-  shanghaiTower: { x: 119.1,  z: -63.9,  excludeR: 40, rotDeg: 130.6 }, // 外皮裾~45m/ポディウムを覆い、隣接48.7mは残す
-  swfc:          { x: 289.0,  z: -176.9, excludeR: 38, rotDeg: 175.0 },
-  jinMao:        { x: 132.5,  z: -251.7, excludeR: 45, rotDeg: -90.0 },
+  pearl:         { x: -450.5, z: -766.6, excludeR: 65, rotDeg: 0,
+                   modelPath: 'assets/models/pearl.glb',          targetHeight: 468,   yawOffset: 0,
+                   // 夜景: 赤球をピンク〜マゼンタで自己発光(ゆっくり色相シフト)。柱脚は白金寄り。
+                   liftDarkColor: true, emissiveBoost: 0.1, emissiveTint: '#e8e2d2', envScale: 1.1,
+                   redGlow: 0.9, redGlowTint: '#ff3d7a', redGlowHueShift: true,
+                   credit: '"Oriental Pearl Shanghai" by Drosovila (CC BY-NC)' },
+  shanghaiTower: { x: 119.1,  z: -63.9,  excludeR: 40, rotDeg: 130.6,
+                   modelPath: 'assets/models/shanghai_tower.glb', targetHeight: 632,   yawOffset: 0,
+                   // 夜景: 濃紺空＋街光を映すガラス。env は暗くなるので強め、roughness 0.27 維持で
+                   // 映り込みと上部グレア抑制を両立。わずかに寒色の自己発光で輪郭を残す。
+                   envScale: 1.25, metalnessOverride: 0.62, roughnessOverride: 0.27,
+                   emissiveBoost: 0.03, emissiveTint: '#7fa8d8',
+                   credit: '"Shanghai Tower" by NanoRay (CC BY)' },
+  swfc:          { x: 289.0,  z: -176.9, excludeR: 38, rotDeg: 175.0,
+                   modelPath: 'assets/models/swfc.glb',           targetHeight: 487.4, yawOffset: 0,
+                   // 247m×242m の地面板2枚(メッシュ名はタワーと重複するためマテリアル名で除外)
+                   hideMaterials: [
+                     'TextureMaterial_0',
+                     'RGBAMaterial_000000000_000000000_000000000_100000000',
+                   ],
+                   // TextureMaterial_9 は屋上付近の薄い水平板。smoked だと屋上面が透けるため
+                   // 既定は keep(透明度そのまま・色/質感のみなじませ)にする。
+                   doubleSide: true, glassMode: 'keep',
+                   // 完全マットに強い emissive で平面化していた→ emissive を 0.18→0.04 に抑え、
+                   // metalness/roughness で面ごとの反射差を出す。薄暮ブルーは控えめに残す。
+                   // 夜景: クールな青白〜アイスブルー。env を上げて夜空を映し、emissive は控えめ。
+                   envScale: 1.2, metalnessOverride: 0.32, roughnessOverride: 0.34,
+                   emissiveBoost: 0.045, emissiveTint: '#8fb8e6',
+                   credit: '"Shanghai World Financial Center" by Void.com (CC BY)' },
+  jinMao:        { x: 132.5,  z: -251.7, excludeR: 45, rotDeg: -90.0,
+                   modelPath: 'assets/models/jin_mao.glb',        targetHeight: 420.5, yawOffset: 0,
+                   // 254m×234m の板2枚＋1.5km×1.4km の超巨大板2枚
+                   hideMaterials: [
+                     'TextureMaterial_0',
+                     'TextureMaterial_1_0',
+                     'TextureMaterial_1_5',
+                     'TextureMaterial_1_1',
+                   ],
+                   // 本体全体(FrontSide_0/BackSide_0)の半透明。スカスカ回避で元値寄り(0.85)。
+                   // hasMap=false の完全マット。強い emissive で全面白飛び＋opacity0.85で薄く
+                   // 見えていた → opaque 化＋emissive ほぼオフ、metalness/roughness で
+                   // アルミ格子・段差のコントラストを出す。
+                   doubleSide: true, glassMode: 'opaque',
+                   // 夜景: 象徴の黄金〜ウォームアンバーの気品ある陰影。emissive は 0.05 以下で白飛び回避。
+                   envScale: 1.3, metalnessOverride: 0.42, roughnessOverride: 0.3,
+                   emissiveBoost: 0.05, emissiveTint: '#ffcf8a',
+                   credit: '"Jin Mao Tower" by Void.com (CC BY)' },
 };
 
 export const SWFC_ROT_Y = -0.87; // 約 -50°（初期カメラから正面開口部が約 32° 斜めに見える角度）
 
-export function buildLandmarks(scene){
-  buildPearl(scene);
-  buildShanghaiTower(scene);
-  buildSWFC(scene);
-  buildJinMao(scene);
+// コードモデル(フォールバック)ビルダー。Group を返すだけで scene には足さない。
+const CODE_BUILDERS = {
+  pearl: buildPearl,
+  shanghaiTower: buildShanghaiTower,
+  swfc: buildSWFC,
+  jinMao: buildJinMao,
+};
+
+// ランドマークを配置。各 def について .glb を試み、失敗/不在ならコードモデルへフォールバック。
+// 戻り値: 読み込み結果サマリ(どれが glb / code か、追加モデルのクレジット)。
+export async function buildLandmarks(scene, renderer){
+  const { loadLandmarkModel } = await import('./glbLoader.js');
+  const summary = { glb: [], code: [], credits: [], hueMats: [] };
+  await Promise.all(Object.entries(LANDMARK_DEFS).map(async ([name, def]) => {
+    let group = null;
+    if (def.modelPath) {
+      group = await loadLandmarkModel(def, renderer).catch(() => null);
+    }
+    if (group) {
+      summary.glb.push(name);
+      if (group.userData.credit) summary.credits.push(group.userData.credit);
+      if (group.userData.hueMats) summary.hueMats.push(...group.userData.hueMats);
+    } else {
+      // フォールバック: コードモデルを原点に生成し、実座標へ配置。
+      group = CODE_BUILDERS[name]();
+      group.position.set(def.x, 0, def.z);
+      summary.code.push(name);
+    }
+    scene.add(group);
+  }));
+  return summary;
 }
 
 // ---- 共通ヘルパー ----------------------------------------------------------
@@ -67,7 +138,7 @@ function makePearlSphereTexture(){
   return t;
 }
 
-function buildPearl(scene){
+function buildPearl(){
   const pearl = new THREE.Group();
   // パール質感を底上げ: 薄暮の環境反射を強め、clearcoat で真珠のようなツヤ。
   // 上品なピンク〜マゼンタのライトアップを emissive で。
@@ -138,13 +209,11 @@ function buildPearl(scene){
     disc.position.y = y; pearl.add(disc);
   });
   addBeacon(pearl, 0, 469, 0, 1.15, 0.2);
-
-  pearl.position.set(LANDMARK_DEFS.pearl.x, 0, LANDMARK_DEFS.pearl.z);
-  scene.add(pearl);
+  return pearl;
 }
 
 // ---- 2. 上海中心大厦（OSM実座標 119.1, 0, -63.9）二重皮膜＋光沢エッジライン ---------------
-function buildShanghaiTower(scene){
+function buildShanghaiTower(){
   const stGroup = new THREE.Group();
   const H = 632;
 
@@ -236,15 +305,14 @@ function buildShanghaiTower(scene){
   podium.position.y = 6; stGroup.add(podium);
 
   addBeacon(stGroup, 0, H + 2, 0, 1.25, 1.1);
-  stGroup.position.set(LANDMARK_DEFS.shanghaiTower.x, 0, LANDMARK_DEFS.shanghaiTower.z);
-  scene.add(stGroup);
+  return stGroup;
 }
 
 // ---- 3. 環球金融中心 SWFC（OSM実座標 289.0, 0, -176.9）斜め回転・全周ガラス・開口部照明 ----
 // 上海環球金融中心(森ビル) 492m。正方形基部から 2 面が斜めに削ぎ落とされ、
 // 上端がシャープな水平エッジ(栓抜き形)へ収束。頂部に横長の台形開口部。
 // ロフト(断面補間)で滑らかなガラス曲面を作り、継ぎ目の目立つ押し出しハリボテを解消する。
-function buildSWFC(scene){
+function buildSWFC(){
   const swfc = new THREE.Group();
   const H = 487.4;          // 屋根高(尖らせる水平エッジ)
   const HALF = 29.0;        // 基部正方形の半辺(約58m角)
@@ -348,9 +416,8 @@ function buildSWFC(scene){
   addBeacon(swfc, -TOP_HALF_X * 0.6, H + 2, 0, 1.0, 0.5);
   addBeacon(swfc, TOP_HALF_X * 0.6, H + 2, 0, 1.0, 2.0);
 
-  swfc.position.set(LANDMARK_DEFS.swfc.x, 0, LANDMARK_DEFS.swfc.z);
   swfc.rotation.y = SWFC_ROT_Y;
-  scene.add(swfc);
+  return swfc;
 }
 
 // ---- 4. 金茂大厦（OSM実座標 132.5, 0, -251.7）仏塔セットバック＋頂上クラウンの暖色照明 ----
@@ -397,7 +464,7 @@ function makeJinMaoMaterial(){
   }), 20.0, 0.66);
 }
 
-function buildJinMao(scene){
+function buildJinMao(){
   const jm = new THREE.Group();
   const finMat = makeJinMaoMaterial();
   const metalTrimMat = new THREE.MeshStandardMaterial({
@@ -464,7 +531,5 @@ function buildJinMao(scene){
   const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 2.2, spireH, 10), metalTrimMat);
   spire.position.y = sy + spireH * 0.5; jm.add(spire);
   addBeacon(jm, 0, spireTop + 1, 0, 1.0, 1.8);
-
-  jm.position.set(LANDMARK_DEFS.jinMao.x, 0, LANDMARK_DEFS.jinMao.z);
-  scene.add(jm);
+  return jm;
 }
