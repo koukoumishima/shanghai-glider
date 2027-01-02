@@ -94,11 +94,11 @@ function animate(){
   const dt = Math.min(clock.getDelta(), 0.05);
   elapsed += dt;
 
-  // 黄浦江のさざ波・縦揺らぎ反射
-  river.waterBump.offset.x = elapsed * 0.010;
-  river.waterBump.offset.y = elapsed * 0.005;
-  river.waterShimmer.offset.x = Math.sin(elapsed * 0.25) * 0.025;
-  river.waterShimmer.offset.y = elapsed * 0.012;
+  // 黄浦江の夜景水面シェーダ: 時間とカメラ位置を更新(さざ波・Fresnel・ネオン反射)
+  if (river.waterMat) {
+    river.waterMat.uniforms.uTime.value = elapsed;
+    river.waterMat.uniforms.uCamPos.value.copy(camera.position);
+  }
 
   // 航空障害灯（点滅＋距離減衰）
   updateBeacons(camera, elapsed);
