@@ -302,6 +302,11 @@ export async function buildBuildingsOsm(scene, river){
   let taggedMatCount = 0;
   let roofShapes = 0;
   const roofShapeGroups = [];   // {shape, cx, cz, radius, h, angle, colour}
+  const neonCrowns = [];        // 高層屋上のネオン縁取り {poly, h, colorHex}
+  const beaconTops = [];        // 航空障害灯 {cx, cz, y}
+  const mediaFacades = [];      // メディアファサード {poly, h, seed} (川沿い高層)
+  // ネオンクラウンのパレット(シアン/マゼンタ/ブルー/ゴールド)
+  const NEON_PAL = [0x37e0ff, 0xff3d9a, 0x4f7bff, 0xffc24a];
 
   function pushParapetEdges(poly, h, thickness, pHeight, minLen = 8){
     const n = poly.length;
@@ -369,6 +374,18 @@ export async function buildBuildingsOsm(scene, river){
     // 壁が成立しなければ屋上ディテールも付けない(孤立パラペット防止)
     if (!queueExtruded(poly, 0, h, wallMat, roofMat)) continue;
     drawnPlain++;
+
+    // 高層の屋上ネオンクラウン(height>=90)。色はパレットから決定論的に。
+    if (h >= 90) {
+      neonCrowns.push({ poly, h, colorHex: NEON_PAL[idx % NEON_PAL.length] });
+    }
+    // 航空障害灯(height>=120 の屋上中心)
+    if (h >= 120) beaconTops.push({ cx: st.cx, cz: st.cz, y: h + 3 });
+    // メディアファサード: 川沿い(岸から260m以内)の高層(h>=110)を数〜十数棟。
+    const nearRiver = (edges && (Math.min(Math.abs(st.cx - edges[0]), Math.abs(st.cx - edges[1])) < 320));
+    if (h >= 95 && nearRiver && mediaFacades.length < 16) {
+      mediaFacades.push({ poly, h, seed: idx });
+    }
 
     // roof:shape があれば屋根形状を記録(後でまとめて生成)
     const rshape = rec.roof && rec.roof.shape;
@@ -541,6 +558,9 @@ export async function buildBuildingsOsm(scene, river){
 
   buildBundCopperAccents(scene, bundCopperCandidates);
   buildRoofShapes(scene, roofShapeGroups);
+  buildNeonCrowns(scene, neonCrowns);
+  const mediaInfo = buildMediaFacades(scene, mediaFacades);
+  const beaconInfo = buildRoofBeacons(scene, beaconTops);
 
   return {
     totalRecords: data.length,
@@ -548,8 +568,106 @@ export async function buildBuildingsOsm(scene, river){
     skippedParents, excludedCount,
     overriddenCount, taggedMatCount, roofShapes,
     copperAccents: Math.min(6, bundCopperCandidates.length),
-    mergedMeshes
+    mergedMeshes,
+    neonCrowns: neonCrowns.length,
+    mediaFacades: mediaFacades.length,
+    roofBeacons: beaconTops.length,
+    beaconMesh: beaconInfo,   // アニメーション用(点滅)
   };
+}
+
+// 高層屋上のネオン縁取り。色ごとに1メッシュへマージ(加算発光, toneMapped:false)。
+function buildNeonCrowns(scene, crowns){
+  if (crowns.length === 0) return;
+  const byColor = new Map();
+  for (const c of crowns) {
+    const arr = byColor.get(c.colorHex) || byColor.set(c.colorHex, []).get(c.colorHex);
+    // 屋上外周の細い発光帯(ポリゴン辺に沿う薄いリボン、高さ h〜h+2)
+    const poly = c.poly, n = poly.length, y0 = c.h, y1 = c.h + 2.2;
+    for (let i = 0; i < n; i++) {
+      const [x1, z1] = poly[i], [x2, z2] = poly[(i + 1) % n];
+      if (Math.hypot(x2 - x1, z2 - z1) < 1) continue;
+      arr.push(x1, y0, z1,  x2, y0, z2,  x2, y1, z2,
+               x1, y0, z1,  x2, y1, z2,  x1, y1, z1);
+    }
+  }
+  for (const [hex, pos] of byColor) {
+    if (pos.length === 0) continue;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    const m = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(hex).multiplyScalar(2.2), toneMapped: false,
+      transparent: true, opacity: 0.92, blending: THREE.AdditiveBlending, depthWrite: false
+    });
+    scene.add(new THREE.Mesh(g, m));
+  }
+}
+
+// メディアファサード風: 川側を向く最長辺に、縦LEDライン＋流れるグラデーションのシェーダ板。
+function buildMediaFacades(scene, list){
+  if (list.length === 0) return 0;
+  const mat = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    uniforms: { uTime: { value: 0 } },
+    vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);} `,
+    fragmentShader: `
+      varying vec2 vUv; uniform float uTime;
+      void main(){
+        float cols = 26.0;
+        float c = floor(vUv.x*cols);
+        float lit = step(0.35, fract(sin(c*12.9)*43758.5));         // 縦ラインの点灯パターン
+        float flow = 0.5 + 0.5*sin(vUv.y*6.0 - uTime*1.5 + c*0.6);  // 緩く流れるグラデ
+        vec3 a = vec3(0.12,0.55,1.0), b = vec3(1.0,0.2,0.6), g = vec3(1.0,0.8,0.3);
+        vec3 col = mix(a, b, fract(c*0.17));
+        col = mix(col, g, 0.3*sin(uTime*0.3 + c));
+        float mask = smoothstep(0.0,0.05,fract(vUv.x*cols)) * (1.0-smoothstep(0.95,1.0,fract(vUv.x*cols)));
+        gl_FragColor = vec4(col * flow * lit * mask, flow*lit*mask*0.9);
+      }
+    `
+  });
+  mat.userData.isMediaFacade = true;
+  let placed = 0;
+  for (const it of list) {
+    const poly = it.poly;
+    // 最長辺を探す
+    let bi = 0, bl = 0;
+    for (let i = 0; i < poly.length; i++) {
+      const [x1, z1] = poly[i], [x2, z2] = poly[(i + 1) % poly.length];
+      const l = Math.hypot(x2 - x1, z2 - z1);
+      if (l > bl) { bl = l; bi = i; }
+    }
+    if (bl < 20) continue;
+    const [x1, z1] = poly[bi], [x2, z2] = poly[(bi + 1) % poly.length];
+    const y0 = it.h * 0.25, y1 = it.h * 0.95;  // 下1/4〜上付近
+    const nx = (z2 - z1) / bl, nz = -(x2 - x1) / bl; // 外向きへ少しオフセット
+    const ox = nx * 1.0, oz = nz * 1.0;
+    const pos = [
+      x1+ox, y0, z1+oz,  x2+ox, y0, z2+oz,  x2+ox, y1, z2+oz,
+      x1+ox, y0, z1+oz,  x2+ox, y1, z2+oz,  x1+ox, y1, z1+oz,
+    ];
+    const uv = [0,0, 1,0, 1,1, 0,0, 1,1, 0,1];
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    scene.add(new THREE.Mesh(g, mat));
+    placed++;
+  }
+  // 1 マテリアル共有なので uTime 更新は main から mat 経由(scene.userData に保持)
+  scene.userData.mediaFacadeMat = mat;
+  return placed;
+}
+
+// 屋上の航空障害灯(赤, ゆっくり明滅)。InstancedMesh 1回。戻り値をループで明滅させる。
+function buildRoofBeacons(scene, tops){
+  if (tops.length === 0) return null;
+  const g = new THREE.SphereGeometry(1.6, 6, 5);
+  const m = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xff2a2a).multiplyScalar(1.8), toneMapped: false });
+  const inst = new THREE.InstancedMesh(g, m, tops.length);
+  const d = new THREE.Object3D();
+  tops.forEach((t, i) => { d.position.set(t.cx, t.y, t.cz); d.updateMatrix(); inst.setMatrixAt(i, d.matrix); });
+  inst.instanceMatrix.needsUpdate = true;
+  scene.add(inst);
+  return { mesh: inst, mat: m };
 }
 
 // roof:shape 群をまとめて生成。pyramidal/conical→コーン, dome/onion→半球, gabled/hipped→簡易寄棟。

@@ -131,7 +131,89 @@ export async function buildRoadsOsm(scene, river){
     lInst.instanceMatrix.needsUpdate = true;
     scene.add(lInst);
     streetLampCount = finalLamps.length;
+    // 街灯の発光スプライト(小さな加算グロー)で滲み・視認性UP
+    const gGeo = new THREE.SphereGeometry(2.4, 6, 5);
+    const gMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffbd6b).multiplyScalar(1.4), toneMapped: false, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false });
+    const gInst = new THREE.InstancedMesh(gGeo, gMat, finalLamps.length);
+    finalLamps.forEach(([lx, lz], i) => { d.position.set(lx, 5.2, lz); d.updateMatrix(); gInst.setMatrixAt(i, d.matrix); });
+    gInst.instanceMatrix.needsUpdate = true; scene.add(gInst);
   }
 
-  return { roadCount: roads.length, roadExcludedSubSegs, streetLampCount, bridgeCount };
+  // 走行車の光リボン(幹線・高架に沿って白=前進ヘッドライト/赤=後退テールが流れる)
+  const cars = buildCarRibbons(scene, roads);
+
+  return { roadCount: roads.length, roadExcludedSubSegs, streetLampCount, bridgeCount, cars };
+}
+
+// 幹線/高架のポリラインに沿って光の粒を流す。白(前進)と赤(後退)の2 InstancedMesh。
+function buildCarRibbons(scene, roads){
+  // 対象: 幹線系 or 高架。各ポリラインを等間隔サンプルした経路に車を配置。
+  const paths = [];
+  for (const rd of roads) {
+    const arterial = /motorway|trunk|primary|secondary|tertiary/.test(rd.highway || '');
+    const isBridge = rd.bridge === 'yes' || rd.bridge === 'viaduct';
+    if (!(arterial || isBridge)) continue;
+    const pts = rd.pts; if (!pts || pts.length < 2) continue;
+    // 累積距離
+    const seg = []; let total = 0;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const L = Math.hypot(pts[i+1][0]-pts[i][0], pts[i+1][1]-pts[i][1]);
+      if (L < 1) continue;
+      seg.push({ x0: pts[i][0], z0: pts[i][1], x1: pts[i+1][0], z1: pts[i+1][1], L, acc: total });
+      total += L;
+    }
+    if (total < 60) continue;
+    paths.push({ seg, total, y: isBridge ? 7.0 : 0.6 });
+  }
+  if (paths.length === 0) return null;
+
+  const MAX = 1400;
+  const cars = [];
+  for (const p of paths) {
+    const n = Math.min(10, Math.max(1, Math.floor(p.total / 120)));
+    for (let k = 0; k < n; k++) {
+      const dir = (k % 2 === 0) ? 1 : -1;           // 対向2方向
+      cars.push({ p, t: Math.random() * p.total, dir, spd: 26 + Math.random() * 14, head: dir > 0 });
+      if (cars.length >= MAX) break;
+    }
+    if (cars.length >= MAX) break;
+  }
+  const headGeo = new THREE.SphereGeometry(1.1, 5, 4);
+  const headMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xfff2d0).multiplyScalar(2.0), toneMapped: false });
+  const tailMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xff3020).multiplyScalar(1.8), toneMapped: false });
+  const headInst = new THREE.InstancedMesh(headGeo, headMat, cars.length);
+  const tailInst = new THREE.InstancedMesh(headGeo, tailMat, cars.length);
+  scene.add(headInst); scene.add(tailInst);
+  const dObj = new THREE.Object3D();
+
+  function posAt(p, t){
+    let d = ((t % p.total) + p.total) % p.total;
+    for (const s of p.seg) {
+      if (d <= s.acc + s.L) {
+        const f = (d - s.acc) / s.L;
+        return [s.x0 + (s.x1 - s.x0) * f, p.y, s.z0 + (s.z1 - s.z0) * f];
+      }
+    }
+    const s = p.seg[p.seg.length - 1];
+    return [s.x1, p.y, s.z1];
+  }
+
+  return {
+    count: cars.length,
+    update(dt){
+      let hi = 0, ti = 0;
+      for (const c of cars) {
+        c.t += c.dir * c.spd * dt;
+        const [x, y, z] = posAt(c.p, c.t);
+        dObj.position.set(x, y, z); dObj.updateMatrix();
+        if (c.head) { headInst.setMatrixAt(hi++, dObj.matrix); }
+        else { tailInst.setMatrixAt(ti++, dObj.matrix); }
+      }
+      // 余り(未使用インスタンス)は原点遠方へ逃がす
+      for (; hi < cars.length; hi++) { dObj.position.set(0, -9999, 0); dObj.updateMatrix(); headInst.setMatrixAt(hi, dObj.matrix); }
+      for (; ti < cars.length; ti++) { dObj.position.set(0, -9999, 0); dObj.updateMatrix(); tailInst.setMatrixAt(ti, dObj.matrix); }
+      headInst.instanceMatrix.needsUpdate = true;
+      tailInst.instanceMatrix.needsUpdate = true;
+    }
+  };
 }

@@ -90,6 +90,8 @@ let turn = 0, climb = 0, roll = 0;
 const clock = new THREE.Clock();
 let elapsed = 0;
 const tmpPt = new THREE.Vector3(), tmpTan = new THREE.Vector3(), tmpSide = new THREE.Vector3();
+const _beaconOn = new THREE.Color(0xff2a2a); // 屋上航空障害灯の基準色(赤)
+const carRibbons = roadInfo.cars;            // 走行車の光リボン({update(dt)} or null)
 
 function animate(){
   requestAnimationFrame(animate);
@@ -109,6 +111,16 @@ function animate(){
       if (m.emissive && m.emissive.setHSL) m.emissive.setHSL(hue, 0.85, 0.6);
     }
   }
+
+  // メディアファサードの流れるグラデーション
+  if (scene.userData.mediaFacadeMat) scene.userData.mediaFacadeMat.uniforms.uTime.value = elapsed;
+  // 屋上航空障害灯のゆっくり明滅
+  if (buildingInfo.beaconMesh && buildingInfo.beaconMesh.mat) {
+    const on = (Math.sin(elapsed * 1.3) > -0.2);
+    buildingInfo.beaconMesh.mat.color.copy(_beaconOn).multiplyScalar(on ? 1.8 : 0.5);
+  }
+  // 走行車の光リボンを流す
+  if (carRibbons) carRibbons.update(dt);
 
   // 航空障害灯（点滅＋距離減衰）
   updateBeacons(camera, elapsed);
@@ -204,6 +216,9 @@ console.info('Shanghai Glider loaded:', {
   landmarkCode: landmarkInfo.code,
   mergedBuildingMeshes: buildingInfo.mergedMeshes,
   roofShapes: buildingInfo.roofShapes,
+  neonCrowns: buildingInfo.neonCrowns,
+  mediaFacades: buildingInfo.mediaFacades,
+  roofBeacons: buildingInfo.roofBeacons,
   dummyCityCount: dummyInfo.dummyCityCount,
   bundLightCount: shorefrontInfo.bundLightCount,
   boatCount: boats.length,
@@ -211,6 +226,7 @@ console.info('Shanghai Glider loaded:', {
   roadBridges: roadInfo.bridgeCount,
   roadExcludedSubSegs: roadInfo.roadExcludedSubSegs,
   streetLampCount: roadInfo.streetLampCount,
+  carRibbons: carRibbons ? carRibbons.count : 0,
   parkCount: parkInfo.parkCount,
   parkTrees: parkInfo.treeCount,
   swfcRotationDeg: Math.round(SWFC_ROT_Y * 180 / Math.PI),
