@@ -1,11 +1,11 @@
 // ポストエフェクト：ACESFilmic トーンマッピングと控えめな Bloom。
 // Bloom の読み込みに失敗したら通常 render へ自動フォールバックする。
-// 旧: threshold 0.84 / strength 0.22 / radius 0.35。
-// 上海中心など超高層の鏡面スポット白飛びを抑えるため threshold を 0.94 へ引き上げ
-// (最も明るい点だけ光らせる)、strength を 0.20 に。窓明かりの控えめな滲みは維持。
+// Phase 3-A(上海ナイト): 夜景の黄金ライト・窓明かりが品よく滲むよう調整。
+// 旧(薄暮) 0.94/0.20/0.35 → 夜は threshold を下げ(発光を拾う)、strength/radius を上げて
+// ネオンのにじみを出す。鏡面スポットの白飛びは各 glb 側の roughness で抑制済み。
 import * as THREE from 'three';
 
-export const BLOOM_CFG = { threshold: 0.94, strength: 0.20, radius: 0.35 };
+export const BLOOM_CFG = { threshold: 0.70, strength: 0.34, radius: 0.5 };
 
 // レンダラーのトーンマッピング等の初期設定（index.html 側から呼ぶ）
 export function configureRenderer(renderer){
