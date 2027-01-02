@@ -96,14 +96,14 @@ export async function buildRoadsOsm(scene, river){
     }
   }
 
-  // 色ごとのメッシュ
+  // 色ごとのメッシュ(夜のアスファルト: わずかにツヤ＋環境反射を受ける)
   for (const [color, positions] of colorBuckets) {
     if (positions.length === 0) continue;
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     g.computeVertexNormals();
     scene.add(new THREE.Mesh(g, new THREE.MeshStandardMaterial({
-      color, roughness: 0.9, metalness: 0.06, envMapIntensity: 0.32
+      color, roughness: 0.62, metalness: 0.18, envMapIntensity: 0.6
     })));
   }
   // 高架(やや明るめ＋側面が見えるよう少し持ち上げ)
@@ -122,7 +122,7 @@ export async function buildRoadsOsm(scene, river){
   const finalLamps = lampCandidates.filter((_, i) => i % stride === 0);
   if (finalLamps.length > 0) {
     const lGeo = new THREE.SphereGeometry(1.05, 6, 5);
-    const lMat = new THREE.MeshBasicMaterial({ color: makeGlowColor(0xffd29a, 1.65), toneMapped: false });
+    const lMat = new THREE.MeshBasicMaterial({ color: makeGlowColor(0xffbd6b, 1.7), toneMapped: false }); // 黄金〜アンバーで統一
     const lInst = new THREE.InstancedMesh(lGeo, lMat, finalLamps.length);
     const d = new THREE.Object3D();
     finalLamps.forEach(([lx, lz], i) => {

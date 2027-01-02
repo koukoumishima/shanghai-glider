@@ -119,10 +119,12 @@ function osmTagMaterial(colour, material, h, area){
   const mat = new THREE.MeshStandardMaterial({
     color, map,
     emissive: 0xffffff, emissiveMap: emi,
-    emissiveIntensity: isGlass ? 0.85 : 0.7,    // 明るい外壁でも窓が見えるよう引き上げ
-    roughness: isGlass ? 0.24 : (/brick|stone/.test(m) ? 0.88 : 0.72),
-    metalness: isGlass ? 0.5 : 0.08,
-    envMapIntensity: isGlass ? 1.35 : 0.5,
+    // 夜景: 窓 emissive をやや抑えて均一な明るさを緩和(黄金寄り窓＋落ち着いたガラス)
+    emissiveIntensity: isGlass ? 0.7 : 0.6,
+    roughness: isGlass ? 0.26 : (/brick|stone/.test(m) ? 0.88 : 0.72),
+    metalness: isGlass ? 0.52 : 0.08,
+    envMapIntensity: isGlass ? 1.2 : 0.45,
+    vertexColors: true,   // 頂点カラー疑似AO を反映
   });
   _osmMatCache.set(key, mat);
   return mat;
@@ -183,9 +185,12 @@ function buildWallGeo(poly, yBottom, yTop){
   let ring = poly;
   if (signedArea(poly) > 0) ring = poly.slice().reverse();  // ★ >0 のとき反転して <0(CCW)へ
 
-  const pos = [], nor = [], uv = [], idx = [];
+  const pos = [], nor = [], uv = [], col = [], idx = [];
   let perim = 0;
   const n = ring.length;
+  // 頂点カラー疑似AO: y=0 で 0.42、y>=AO_TOP(22m) で 1.0 の明度。接地を重く見せる。
+  const AO_TOP = 22, AO_MIN = 0.42;
+  const aoAt = (y) => AO_MIN + (1 - AO_MIN) * Math.min(Math.max((y - 0) / AO_TOP, 0), 1);
   for (let i = 0; i < n; i++) {
     const [x1, z1] = ring[i];
     const [x2, z2] = ring[(i + 1) % n];
@@ -199,10 +204,12 @@ function buildWallGeo(poly, yBottom, yTop){
     const u0 = perim, u1 = perim + segLen;
     perim += segLen;
     const base = pos.length / 3;
+    const cb = aoAt(yBottom), ct = aoAt(yTop);    // 下端/上端の AO 明度
     // a0,b0(下) a1,b1(上)
     pos.push(ax, yBottom, az,  bx, yBottom, bz,  bx, yTop, bz,  ax, yTop, az);
     nor.push(nx, 0, nz,  nx, 0, nz,  nx, 0, nz,  nx, 0, nz);
     uv.push(u0, yBottom,  u1, yBottom,  u1, yTop,  u0, yTop);
+    col.push(cb, cb, cb,  cb, cb, cb,  ct, ct, ct,  ct, ct, ct);
     // 外向き三角形: (a0,b0,b1),(a0,b1,a1) = base,base+1,base+2 / base,base+2,base+3
     idx.push(base, base + 1, base + 2,  base, base + 2, base + 3);
   }
@@ -211,6 +218,7 @@ function buildWallGeo(poly, yBottom, yTop){
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
   g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); // 頂点カラー疑似AO
   g.setIndex(idx);
   return finalizeGeo(g, 'wall');
 }
@@ -248,6 +256,10 @@ export async function buildBuildingsOsm(scene, river){
   const { getRiverEdgesAtZ } = river;
   const { bundRoofMat, ljzRoofMat, bundWallMats, ljzHighWallMats, ljzMidLowWallMats }
     = createBuildingMaterials();
+  // 壁マテリアルは頂点カラー疑似AOを反映(屋根マテリアルは color 属性を持たないので触らない)。
+  for (const wm of [...bundWallMats, ...ljzHighWallMats, ...ljzMidLowWallMats]) {
+    wm.vertexColors = true; wm.needsUpdate = true;
+  }
   const { mergeGeometries } = await import('three/addons/utils/BufferGeometryUtils.js');
 
   // 切り分けスイッチ: URL に ?nomerge=1 があればマージせず個別メッシュで描画する。
@@ -414,14 +426,22 @@ export async function buildBuildingsOsm(scene, river){
   // 1 つでも index なしがあれば全て非 index 化し、mergeGeometries の失敗要因を潰す。
   function normalizeBucket(geos){
     const anyNoIndex = geos.some(g => !g.index);
+    // バケット内で color 属性の有無が混在すると merge が壊れる。統一する。
+    const anyColor = geos.some(g => g.getAttribute('color'));
     return geos.map(g => {
       if (anyNoIndex && g.index) g = g.toNonIndexed();
-      // 属性は position/normal/uv のみに統一(余計な属性が混ざると merge が null になる)
-      const keep = ['position', 'normal', 'uv'];
+      if (!g.getAttribute('normal')) g.computeVertexNormals();
+      // color が一部だけにある場合、無い側へ白(1,1,1)の color を補ってバッファ構成を揃える。
+      if (anyColor && !g.getAttribute('color')) {
+        const cnt = g.getAttribute('position').count;
+        const arr = new Float32Array(cnt * 3).fill(1);
+        g.setAttribute('color', new THREE.Float32BufferAttribute(arr, 3));
+      }
+      // 属性は position/normal/uv(+color) のみに統一
+      const keep = anyColor ? ['position', 'normal', 'uv', 'color'] : ['position', 'normal', 'uv'];
       for (const name of Object.keys(g.attributes)) {
         if (!keep.includes(name)) g.deleteAttribute(name);
       }
-      if (!g.getAttribute('normal')) g.computeVertexNormals();
       return g;
     });
   }

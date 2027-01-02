@@ -18,15 +18,16 @@ import { addBeacon } from './beacons.js';
 export const LANDMARK_DEFS = {
   pearl:         { x: -450.5, z: -766.6, excludeR: 65, rotDeg: 0,
                    modelPath: 'assets/models/pearl.glb',          targetHeight: 468,   yawOffset: 0,
-                   // 柱・脚(低彩度/赤系でない)のみ明度底上げ＋弱い emissive で持ち上げ。
-                   // 赤い球体は isReddish 判定で保護(発光させない)。
-                   liftDarkColor: true, emissiveBoost: 0.08, emissiveTint: '#f2e0d2',
+                   // 夜景: 赤球は isReddish 保護で発光させず映えるトーンを維持。
+                   // 柱・脚(低彩度/非赤)のみ明度底上げ＋弱い暖色 emissive。envScale で夜空反射。
+                   liftDarkColor: true, emissiveBoost: 0.08, emissiveTint: '#f2d8c2', envScale: 1.1,
                    credit: '"Oriental Pearl Shanghai" by Drosovila (CC BY-NC)' },
   shanghaiTower: { x: 119.1,  z: -63.9,  excludeR: 40, rotDeg: 130.6,
                    modelPath: 'assets/models/shanghai_tower.glb', targetHeight: 632,   yawOffset: 0,
-                   // ガラスの透明感を戻す: metalness 0.6。roughness 0.2→0.27 で上部グレアを軽く散らす。
-                   // Bloom threshold も 0.94 に上げて鏡面スポットの白飛びをさらに抑制。
-                   envScale: 0.9, metalnessOverride: 0.6, roughnessOverride: 0.27,
+                   // 夜景: 濃紺空＋街光を映すガラス。env は暗くなるので強め、roughness 0.27 維持で
+                   // 映り込みと上部グレア抑制を両立。わずかに寒色の自己発光で輪郭を残す。
+                   envScale: 1.25, metalnessOverride: 0.62, roughnessOverride: 0.27,
+                   emissiveBoost: 0.03, emissiveTint: '#7fa8d8',
                    credit: '"Shanghai Tower" by NanoRay (CC BY)' },
   swfc:          { x: 289.0,  z: -176.9, excludeR: 38, rotDeg: 175.0,
                    modelPath: 'assets/models/swfc.glb',           targetHeight: 487.4, yawOffset: 0,
@@ -40,8 +41,9 @@ export const LANDMARK_DEFS = {
                    doubleSide: true, glassMode: 'keep',
                    // 完全マットに強い emissive で平面化していた→ emissive を 0.18→0.04 に抑え、
                    // metalness/roughness で面ごとの反射差を出す。薄暮ブルーは控えめに残す。
-                   envScale: 1.0, metalnessOverride: 0.3, roughnessOverride: 0.35,
-                   emissiveBoost: 0.04, emissiveTint: '#9fb6d2',
+                   // 夜景: クールな青白〜アイスブルー。env を上げて夜空を映し、emissive は控えめ。
+                   envScale: 1.2, metalnessOverride: 0.32, roughnessOverride: 0.34,
+                   emissiveBoost: 0.045, emissiveTint: '#8fb8e6',
                    credit: '"Shanghai World Financial Center" by Void.com (CC BY)' },
   jinMao:        { x: 132.5,  z: -251.7, excludeR: 45, rotDeg: -90.0,
                    modelPath: 'assets/models/jin_mao.glb',        targetHeight: 420.5, yawOffset: 0,
@@ -57,9 +59,9 @@ export const LANDMARK_DEFS = {
                    // 見えていた → opaque 化＋emissive ほぼオフ、metalness/roughness で
                    // アルミ格子・段差のコントラストを出す。
                    doubleSide: true, glassMode: 'opaque',
-                   // パネルをあと気持ち明るく(envScale1.1→1.18, emissiveBoost0.02→0.03)。高コントラストは維持。
-                   envScale: 1.18, metalnessOverride: 0.4, roughnessOverride: 0.32,
-                   emissiveBoost: 0.03, emissiveTint: '#d2d3cd',
+                   // 夜景: 象徴の黄金〜ウォームアンバーの気品ある陰影。emissive は 0.05 以下で白飛び回避。
+                   envScale: 1.3, metalnessOverride: 0.42, roughnessOverride: 0.3,
+                   emissiveBoost: 0.05, emissiveTint: '#ffcf8a',
                    credit: '"Jin Mao Tower" by Void.com (CC BY)' },
 };
 
