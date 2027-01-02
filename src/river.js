@@ -16,11 +16,12 @@ export async function buildRiver(scene){
       THREE.UniformsLib.fog,
       {
         uTime:     { value: 0 },
-        uDeep:     { value: new THREE.Color(0x040812) },
-        uShallow:  { value: new THREE.Color(0x0a162b) },
-        uSky:      { value: new THREE.Color(0x14223e) },   // 夜空/地平線光害の反射色
-        uEastGlow: { value: new THREE.Color(0x58c8ff) },   // 陸家嘴(東, +X側)シアン白金
-        uEastWarm: { value: new THREE.Color(0xff5a5a) },   // 陸家嘴の赤アクセント
+        uDeep:     { value: new THREE.Color(0x081630) },   // ベースを少し持ち上げ(黒沈み回避)
+        uShallow:  { value: new THREE.Color(0x122a4e) },
+        uSky:      { value: new THREE.Color(0x26406e) },   // 夜空/地平線光害の反射(明るめ)
+        uEastGlow: { value: new THREE.Color(0x58c8ff) },   // 陸家嘴(東, +X側)シアン
+        uEastMag:  { value: new THREE.Color(0xff3d9a) },   // 陸家嘴のマゼンタ/ピンク
+        uEastGold: { value: new THREE.Color(0xffd27a) },   // 陸家嘴のゴールド
         uWestGlow: { value: new THREE.Color(0xffb468) },   // 外灘(西, -X側)黄金アンバー
         uCamPos:   { value: new THREE.Vector3() },
         uEastX:    { value: 260.0 },   // 東岸のおおよその x(陸家嘴側)
@@ -41,45 +42,47 @@ export async function buildRiver(scene){
     fragmentShader: `
       #include <fog_pars_fragment>
       uniform float uTime;
-      uniform vec3 uDeep, uShallow, uSky, uEastGlow, uEastWarm, uWestGlow, uCamPos;
+      uniform vec3 uDeep, uShallow, uSky, uEastGlow, uEastMag, uEastGold, uWestGlow, uCamPos;
       uniform float uEastX, uWestX;
       varying vec3 vWorld;
 
       // 安価な波の法線(複数方向のサイン合成)
       vec3 waveNormal(vec2 p, float t){
-        float a = sin(p.x*0.06 + t*0.9) + sin(p.y*0.05 - t*0.7);
-        float b = sin(p.x*0.021 - p.y*0.017 + t*0.5);
         float dx = 0.5*cos(p.x*0.06 + t*0.9)*0.06 + 0.5*cos(p.x*0.021 + t*0.5)*0.021;
         float dz = 0.5*cos(p.y*0.05 - t*0.7)*0.05 - 0.5*cos(p.y*0.017*-1.0 + t*0.5)*0.017;
         return normalize(vec3(-dx*12.0, 1.0, -dz*12.0));
       }
-      // 縦に歪む擬似ネオン反射帯(岸の光が川面に伸びる)。srcX: 光源側の x。
-      float neonBand(vec2 p, float t, float srcX){
+      // 縦に歪む擬似ネオン反射帯(岸の光が川面に伸びる)。srcX: 光源側の x、wbl: 帯の細さ。
+      float neonBand(vec2 p, float t, float srcX, float wbl){
         float dist = abs(p.x - srcX);
-        float along = smoothstep(520.0, 40.0, dist);          // 岸に近いほど強い
-        float wob = sin(p.y*0.12 + t*1.6) * 8.0 + sin(p.y*0.05 - t*0.9)*14.0;
-        float band = exp(-pow((p.x - srcX + wob)*0.02, 2.0));  // 横に細い光の筋(揺れる)
+        float along = smoothstep(620.0, 30.0, dist);          // 岸に近いほど強い(到達距離を延長)
+        float wob = sin(p.y*0.12 + t*1.6) * 9.0 + sin(p.y*0.05 - t*0.9)*16.0
+                  + sin(p.y*0.23 + t*2.3)*4.0;                 // 縦の揺らぎを増量
+        float band = exp(-pow((p.x - srcX + wob)*wbl, 2.0));
         return band * along;
       }
       void main(){
         vec3 V = normalize(uCamPos - vWorld);
         vec3 N = waveNormal(vWorld.xz, uTime);
         float ndv = clamp(dot(N, V), 0.0, 1.0);
-        float fres = pow(1.0 - ndv, 4.0);                      // 斜めほど反射
+        float fres = pow(1.0 - ndv, 3.0);                      // 斜めほど反射(やや広く)
 
-        vec3 base = mix(uDeep, uShallow, clamp(N.y*0.5+0.2, 0.0, 1.0));
-        // Fresnel で夜空/光害色を反射(遠景・低空ほど明るい)
-        vec3 col = mix(base, uSky, fres*0.85);
+        vec3 base = mix(uDeep, uShallow, clamp(N.y*0.5+0.3, 0.0, 1.0));
+        // Fresnel で夜空/光害色を反射(強化)
+        vec3 col = mix(base, uSky, clamp(fres*1.15, 0.0, 1.0));
 
-        // 擬似ネオン反射帯: 東岸(シアン/赤)・西岸(黄金)
-        float eastC = neonBand(vWorld.xz, uTime, uEastX);
-        float eastR = neonBand(vWorld.xz, uTime + 3.1, uEastX - 40.0);
-        float west  = neonBand(vWorld.xz, uTime + 1.7, uWestX);
-        col += uEastGlow * eastC * 0.5;
-        col += uEastWarm * eastR * 0.22;
-        col += uWestGlow * west  * 0.5;
-        // さざ波のハイライト(微細な白のきらめき)
-        col += vec3(0.6) * pow(max(N.y,0.0), 40.0) * 0.04;
+        // 擬似ネオン反射帯: 東岸(シアン/マゼンタ/ゴールド) ・西岸(黄金) を 2〜3 倍強く。
+        float eastC = neonBand(vWorld.xz, uTime,       uEastX,        0.018);
+        float eastM = neonBand(vWorld.xz, uTime + 2.1, uEastX - 55.0, 0.022);
+        float eastG = neonBand(vWorld.xz, uTime + 4.3, uEastX + 35.0, 0.020);
+        float west  = neonBand(vWorld.xz, uTime + 1.7, uWestX,        0.018);
+        float west2 = neonBand(vWorld.xz, uTime + 3.4, uWestX + 40.0, 0.024);
+        col += uEastGlow * eastC * 1.4;
+        col += uEastMag  * eastM * 1.0;
+        col += uEastGold * eastG * 0.8;
+        col += uWestGlow * (west * 1.4 + west2 * 0.7);
+        // さざ波のハイライト(きらめきを強めに。Bloom で品よく滲む)
+        col += vec3(0.9, 0.95, 1.0) * pow(max(N.y,0.0), 36.0) * 0.12;
 
         gl_FragColor = vec4(col, 1.0);
         #include <fog_fragment>
@@ -185,13 +188,13 @@ function buildEmbankment(scene, getRiverEdgesAtZ){
       color: 0x20242c, roughness: 0.92, metalness: 0.08, envMapIntensity: 0.3
     })));
   }
-  // 遊歩道の暖色発光ライン(細い帯、トーンマップ外で品よく光る)
-  const ledMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffc069).multiplyScalar(1.5), toneMapped: false });
+  // 遊歩道の暖色発光ライン(HDR 輝度で Bloom に乗る。幅/高さを上げて暗闇に埋もれない)
+  const ledMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffc069).multiplyScalar(3.2), toneMapped: false });
   for (const [side, pts] of [['w', ledWest], ['e', ledEast]]) {
     const pos = [];
     for (let i = 0; i < pts.length - 1; i++) {
       const [x0, z0] = pts[i], [x1, z1] = pts[i + 1];
-      const hw = 0.7, y = 1.8;
+      const hw = 1.1, y = 2.4;  // 幅/高さを上げて視認性UP
       pos.push(x0 - hw, y, z0,  x1 - hw, y, z1,  x1 + hw, y, z1,
                x0 - hw, y, z0,  x1 + hw, y, z1,  x0 + hw, y, z0);
     }

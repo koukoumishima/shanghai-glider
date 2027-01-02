@@ -50,11 +50,12 @@ export const NIGHT = {
     [0.50, '#24324a'], [0.54, '#3a3330'], [0.70, '#0c1526'], [1.00, '#05080f']
   ],
   lights: {
-    hemiSky: 0x33508a, hemiGround: 0x281c12, hemiInt: 0.95, // 空=濃青, 地=暗アンバー
-    sunColor: 0x7da2e8, sunInt: 0.95,                        // 月光/上空反射の青白
-    fillColor: 0x4a5e86, fillInt: 0.42, fillPos: [760, 320, -560]
+    // 右奥の中低層が黒潰れしないよう少し底上げ(空=濃青, 地=暗アンバー)
+    hemiSky: 0x3a5a9a, hemiGround: 0x2e2216, hemiInt: 1.18,
+    sunColor: 0x8fb0ea, sunInt: 1.05,                        // 月光/上空反射の青白
+    fillColor: 0x54688f, fillInt: 0.58, fillPos: [760, 320, -560]
   },
-  toneExposure: 1.02
+  toneExposure: 1.14   // 夜景のネオンを潰さず底上げ(1.02→1.14)
 };
 
 // index.html 側の初期視点・その他と整合させるため、現行プリセットを公開する。
@@ -124,8 +125,9 @@ export function buildEnvironment(scene, renderer, preset = ACTIVE){
         // 昼/薄暮は太陽グロー。夜(uSunGlow=0)では地平線付近に控えめな都市光害の帯のみ。
         col += vec3(0.95, 0.70, 0.52) * pow(sunAmt, 9.0) * 0.22 * uSunGlow;
         col += vec3(1.0, 0.88, 0.75) * pow(sunAmt, 84.0) * 0.48 * uSunGlow;
-        float haze = smoothstep(0.12, 0.0, abs(h)) * (1.0 - uSunGlow);
-        col += vec3(0.16, 0.12, 0.06) * haze; // 夜: 地平線の淡い黄金〜アンバーの光害
+        // 夜: 地平線付近の都市光害グロー(青紫〜アンバー)。遠景の黒い切れ目を柔らかく溶かす。
+        float haze = smoothstep(0.16, 0.0, abs(h)) * (1.0 - uSunGlow);
+        col += mix(vec3(0.10, 0.09, 0.16), vec3(0.22, 0.16, 0.08), smoothstep(-0.05, 0.05, h)) * haze;
         gl_FragColor = vec4(col, 1.0);
       }
     `
